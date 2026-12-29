@@ -23,6 +23,24 @@
 
 无
 
+## [0.20.6] - 2026-12-29
+
+### 新增
+
+无
+
+### 变更
+
+- 修复：深色模式下，画面模式的输入框不再是白色，页面模式也不再一会儿浅色一会儿深色。浏览器让框里的网页跟随框的深浅，而装网页的框一直写的是浅色；现在跟随使用者的设备
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
 ## [0.20.5] - 2026-12-29
 
 ### 新增
@@ -1761,7 +1779,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.5...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.6...HEAD
+[0.20.6]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.5...v0.20.6
 [0.20.5]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.4...v0.20.5
 [0.20.4]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.3...v0.20.4
 [0.20.3]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.2...v0.20.3

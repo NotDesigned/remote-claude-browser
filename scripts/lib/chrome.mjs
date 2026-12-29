@@ -17,8 +17,15 @@ export function chromePath(env = process.env) {
 }
 
 /** That Chrome, or with "webkit" Playwright's own WebKit. */
-export function launchBrowser(engine = "chromium") {
+export function launchBrowser(engine = "chromium", /** @type {string[]} */ args = []) {
   return engine === "webkit"
     ? webkit.launch()
-    : chromium.launch({ executablePath: chromePath(), headless: true });
+    : chromium.launch({ executablePath: chromePath(), headless: true, args });
 }
+
+/**
+ * That Chrome on a device that is dark, or light, itself; for a context with `colorScheme: null`. Playwright's
+ * own `colorScheme` tells every frame the same, also one that would go by the scheme of its frame.
+ */
+export const launchOnDevice = (/** @type {"dark" | "light"} */ scheme) =>
+  launchBrowser("chromium", [`--blink-settings=preferredColorScheme=${scheme === "dark" ? 0 : 1}`]);

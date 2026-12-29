@@ -7,10 +7,10 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import type { BrowserContextOptions, Page } from "playwright";
+import type { Browser, BrowserContextOptions, Page } from "playwright";
 import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { screenshot } from "./lib/artifacts.mjs";
-import { launchBrowser } from "./lib/chrome.mjs";
+import { launchBrowser, launchOnDevice } from "./lib/chrome.mjs";
 import { freePort, startE2EGateway } from "./lib/e2e-gateway.mts";
 import { slowProxy } from "./lib/slow-link.mts";
 import { delay, waitFor, watchdog } from "./lib/wait.mts";
@@ -82,7 +82,7 @@ const gateway = await startE2EGateway({
 });
 const browser = await launchBrowser();
 
-async function person(name: string) {
+async function person(name: string, own?: Browser) {
   const { viewport, ...device } = DEVICES[name]!;
   const phone = device.hasTouch === true;
   const headers = { "x-mirror-e2e-owner": name };
@@ -100,10 +100,10 @@ async function person(name: string) {
     return (await answer.json()) as any;
   };
   const { sid } = await ask("/api/client/session", { clientKey: randomUUID() });
-  const context = await browser.newContext({
+  const context = await (own ?? browser).newContext({
     viewport,
     ...device,
-    colorScheme,
+    colorScheme: own ? null : colorScheme,
     locale: "zh-CN",
     extraHTTPHeaders: headers,
   });
@@ -294,6 +294,29 @@ async function arrive(me: Person) {
 }
 
 /** Puts them away while a sentence is half typed, and uses the page. */
+/** The page here goes by the device, light or dark, as the remote one is told to, whatever its frame says. */
+async function byTheDevice(name: string) {
+  for (const scheme of ["dark", "light"] as const) {
+    const own = await launchOnDevice(scheme);
+    try {
+      const { page, reaches } = await person(name, own);
+      const isDark = `matchMedia("(prefers-color-scheme: dark)").matches`;
+      await reaches(`the page is told of a ${scheme} device`, isDark, scheme === "dark");
+      const here = await page
+        .frameLocator("#mirror-host iframe")
+        .locator("html")
+        .evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches);
+      assert.equal(
+        here ? "dark" : "light",
+        scheme,
+        `${name}: the page here, on a ${scheme} device`,
+      );
+    } finally {
+      await own.close();
+    }
+  }
+}
+
 async function putAway(me: Person) {
   const { page, name, phone, viewport, remote } = me;
   const field = remote.locator("#field");
@@ -777,6 +800,7 @@ try {
   await gateway.ready(60_000);
   const only = process.env.BARS_SMOKE_ONLY;
   assert(!only || only in DEVICES, `BARS_SMOKE_ONLY: no device is called ${only}`);
+  const steps = process.env.BARS_SMOKE_STEPS?.split(",");
   for (const name of only ? [only] : Object.keys(DEVICES)) {
     const me = await person(name);
     try {
@@ -795,7 +819,6 @@ try {
         menusInPlace,
         inTheBar,
       ];
-      const steps = process.env.BARS_SMOKE_STEPS?.split(",");
       for (const step of all) {
         if (steps && !steps.includes(step.name)) continue;
         await step(me);
@@ -807,6 +830,9 @@ try {
       throw error;
     }
     await me.page.context().close();
+    if (steps && !steps.includes("byTheDevice")) continue;
+    await byTheDevice(name);
+    console.log(`ok  ${name}: byTheDevice`);
   }
 } catch (error) {
   console.error(error, gateway.logs().slice(-2_000));

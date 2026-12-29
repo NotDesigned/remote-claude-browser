@@ -78,11 +78,13 @@
 
 /* rrweb sizes the iframe's content box to the remote viewport. Chrome's default 2px iframe
    border otherwise makes the stage four pixels larger and clips two remote pixels per edge. A page
-   that sets no background is white, as in any browser; one with a dark colour scheme has its own. */
+   that sets no background is white, as in any browser; one with a dark colour scheme has its own.
+   No scheme is given to the frame itself: a page in it would go by that, and not by the device, as the
+   remote page does. */
 .mirror-replayer > .replayer-wrapper > iframe {
   border: 0;
   background: Canvas;
-  color-scheme: light;
+  color-scheme: normal;
 }
 
 /* rrweb positions this visible replay chrome above its iframe; it must never hit-test. */
