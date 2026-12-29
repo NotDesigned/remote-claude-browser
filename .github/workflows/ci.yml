@@ -221,13 +221,18 @@ jobs:
           - name: scrolling
             run: |
               pnpm run test:scroll --rounds 1 --only read,older,above-changes,nobody,drift,pinned,virtual-read,images,images-unanchored,artifact-read,artifact-jump,artifact-font,artifact-panel-picture,rebuild,open,open-middle,open-top,open-page-top,open-late,open-fling,open-read-on,open-offline,open-tab
+          # With ffmpeg, as in production: without it the gateway sends single pictures and no video.
           - name: "picture, scrolled"
             run: |
+              sudo apt-get update -qq
+              sudo apt-get install -y -qq --no-install-recommends ffmpeg
               pnpm run test:pixel-ui
               pnpm run test:picture-scroll
               pnpm run test:picture-read
           - name: "picture, touch"
             run: |
+              sudo apt-get update -qq
+              sudo apt-get install -y -qq --no-install-recommends ffmpeg
               pnpm run test:mobile-input
               pnpm run test:tap-target
               pnpm run test:picture-rest
