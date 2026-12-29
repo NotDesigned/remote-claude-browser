@@ -121,6 +121,8 @@ interface PresentationOptions {
   onFitted(scroller: Element): void;
   /** Whether typing goes on in the page's field that has focus, after a press on the picture there. */
   beforePress(point: { x: number; y: number }): boolean;
+  /** Files that are pasted while the picture has the focus. */
+  onPasteFiles(tab: TabId, files: File[]): void;
   /** Whether something typed in the page's fields is still on its way to it. */
   typing(): boolean;
   /** Takes note of what has been typed: what it returns says whether the page has that. */
@@ -358,6 +360,7 @@ export function createPresentation(options: PresentationOptions) {
       ahead: fields.scrolling,
       calm: options.calm,
       beforePress: options.beforePress,
+      onPasteFiles: options.onPasteFiles,
       onPaint() {
         options.onPaint();
         fields.painted();

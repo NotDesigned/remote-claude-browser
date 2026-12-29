@@ -111,6 +111,7 @@ export function attachMirrorInput(mirror: MirrorInputOptions): () => void {
           canvas: replayFrame,
           tab: options.tab,
           send: options.send,
+          onPasteFiles: options.onPasteFiles,
           ownerKeys: false,
         });
         const focus = hidden.focus;
