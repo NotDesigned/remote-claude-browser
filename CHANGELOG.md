@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.20.7] - 2026-12-29
+
+### 新增
+
+无
+
+### 变更
+
 - 修复：iPhone 上回到桌面再回来，网页不再从深色变成浅色；深色模式下，画面模式的输入框在 Safari 里也不再是白色（0.20.6 只修好了 Chrome 和 Firefox）
 
 ### 移除
@@ -1778,7 +1796,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.6...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.7...HEAD
+[0.20.7]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.6...v0.20.7
 [0.20.6]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.5...v0.20.6
 [0.20.5]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.4...v0.20.5
 [0.20.4]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.3...v0.20.4
