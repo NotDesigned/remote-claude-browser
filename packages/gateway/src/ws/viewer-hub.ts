@@ -36,6 +36,7 @@ import { ClientSessionError } from "../session/clients";
 import type { ClientSessions, SessionRuntimeRegistry } from "../session/runtime-registry";
 import { createRoleManager, type RoutedUp } from "./roles";
 import { createWsServer, type ViewerUp } from "./server";
+import { micLine } from "./viewer-log";
 import type { ViewerConn, ViewerConnOpts } from "./viewerconn";
 
 /** A session that is only not there at this moment, or not this page's any more: it finds out. */
@@ -239,7 +240,9 @@ export function createViewerHub(deps: ViewerHubDeps) {
           publish(runtime.sid, { t: "mic", tab: message.tab, on: true });
         return;
       case "mic-pcm":
-        sendVoice(runtime.account, message.tab, { pcm: message.pcm });
+        if (message.report === undefined)
+          sendVoice(runtime.account, message.tab, { pcm: message.pcm });
+        else console.log(micLine(runtime.sid, message.report));
         return;
       case "mic-state":
         if (!message.ok) micTabs.delete(message.tab);

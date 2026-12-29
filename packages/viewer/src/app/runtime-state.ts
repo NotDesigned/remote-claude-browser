@@ -57,6 +57,8 @@ export interface RuntimeState {
   clipboardError: string | null;
   /** Claude's panel did not open just now. */
   claudePanelFailed: boolean;
+  /** This device's microphone is on, and gives nothing but silence. */
+  micSilent: boolean;
   buildStale: boolean;
   downloads: DownloadEntry[];
   /** Downloads offered in the tray; the others save without a notice. */
@@ -99,6 +101,7 @@ export type RuntimeAction =
   | { type: "input-lab"; stats: InputLabStats | null }
   | { type: "clipboard-error"; message: string | null }
   | { type: "claude-panel"; failed: boolean }
+  | { type: "mic-silent"; silent: boolean }
   | { type: "build-stale"; stale: boolean }
   | { type: "active-tab"; tab: TabId | null }
   | { type: "view-mode"; mode: ViewMode }
@@ -133,6 +136,7 @@ export function initialRuntime(viewMode: ViewMode): RuntimeState {
     viewers: [],
     clipboardError: null,
     claudePanelFailed: false,
+    micSilent: false,
     buildStale: false,
     downloads: [],
     shownDownloadIds: new Set(),
@@ -243,6 +247,8 @@ export function runtimeReducer(state: RuntimeState, action: RuntimeAction): Runt
       return patch(state, { clipboardError: action.message });
     case "claude-panel":
       return patch(state, { claudePanelFailed: action.failed });
+    case "mic-silent":
+      return patch(state, { micSilent: action.silent });
     case "build-stale":
       return patch(state, { buildStale: action.stale });
     case "active-tab":

@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { encodeVoiceSamples } from "@mirror/protocol";
-import { MIC_CONSTRAINTS, createVoiceLink, type VoiceEnv } from "./voice";
+import { encodeVoiceSamples, type MicReport } from "@mirror/protocol";
+import { MIC_CONSTRAINTS } from "./microphone";
+import { createVoiceLink, type VoiceEnv } from "./voice";
 
 /** Web Audio, WebRTC and the document, reduced to the edges the voice link wires up. */
 class FakeNode {
@@ -23,8 +24,11 @@ class FakeNode {
 class FakeTrack {
   constructor(readonly id: string) {}
   stopped = false;
+  muted = false;
+  readyState = "live";
   stop() {
     this.stopped = true;
+    this.readyState = "ended";
   }
 }
 
@@ -82,10 +86,15 @@ class FakeContext {
       stop() {},
     });
   }
+  resumed = 0;
   resume() {
-    return Promise.resolve();
+    this.resumed += 1;
+    return this.state === "interrupted"
+      ? Promise.reject(new Error("interrupted"))
+      : Promise.resolve();
   }
   close() {
+    this.state = "closed";
     return Promise.resolve();
   }
 }
@@ -158,30 +167,37 @@ class FakeBody {
 interface Harness {
   env: VoiceEnv;
   context: () => FakeContext;
+  contexts: FakeContext[];
+  document: { visibilityState: string };
   body: FakeBody;
   constraints: MediaStreamConstraints[];
   micTrack: FakeTrack;
   session: { type: string };
 }
 
-function harness(options: { webrtc?: boolean } = {}): Harness {
-  let context: FakeContext | null = null;
+function harness(options: { webrtc?: boolean; safari?: boolean } = {}): Harness {
+  const contexts: FakeContext[] = [];
   const body = new FakeBody();
   const constraints: MediaStreamConstraints[] = [];
   const micTrack = new FakeTrack("mic");
   const session = { type: "auto" };
+  const document = {
+    ...{ body, visibilityState: "visible" },
+    createElement: () => new FakeAudioElement(),
+  };
   const env = {
-    createContext: () => (context = new FakeContext()),
+    createContext: () => contexts[contexts.push(new FakeContext()) - 1]!,
     getUserMedia: async (given: MediaStreamConstraints) => {
       constraints.push(given);
       return new FakeStream([micTrack]);
     },
     createPeer: options.webrtc === false ? null : () => new FakePeer(),
     createStream: (tracks: FakeTrack[]) => new FakeStream(tracks),
-    document: { body, createElement: () => new FakeAudioElement() },
-    audioSession: session,
+    document,
+    audioSession: options.safari === false ? undefined : session,
   } as unknown as VoiceEnv;
-  return { env, context: () => context!, body, constraints, micTrack, session };
+  const context = () => contexts.at(-1)!;
+  return { env, context, contexts, document, body, constraints, micTrack, session };
 }
 
 const flush = async () => {
@@ -216,7 +232,7 @@ describe("voice link echo path", () => {
 
   it("asks for the microphone with the browser's echo cancellation and voice processing on", async () => {
     const h = harness();
-    const link = createVoiceLink(h.env);
+    const link = createVoiceLink(undefined, h.env);
     const sent: unknown[] = [];
     link.setSender((message) => sent.push(message));
     link.setMic("t1", true);
@@ -245,7 +261,7 @@ describe("voice link echo path", () => {
 
   it("plays Claude through a WebRTC track on an <audio> element in this document, never straight to the speaker", async () => {
     const h = harness();
-    const link = createVoiceLink(h.env);
+    const link = createVoiceLink(undefined, h.env);
     link.unlock();
     // Nothing to play yet, so no connection either: most visits never use voice.
     expect(FakePeer.all).toHaveLength(0);
@@ -272,7 +288,7 @@ describe("voice link echo path", () => {
 
   it("records in the same context it plays in, and does not hold the microphone while WebRTC plays", async () => {
     const h = harness();
-    const link = createVoiceLink(h.env);
+    const link = createVoiceLink(undefined, h.env);
     const sent: { t: string }[] = [];
     link.setSender((message) => sent.push(message));
     link.setMic("t1", true);
@@ -290,7 +306,7 @@ describe("voice link echo path", () => {
 
   it("holds the microphone while sound plays before the WebRTC path is up", async () => {
     const h = harness();
-    const link = createVoiceLink(h.env);
+    const link = createVoiceLink(undefined, h.env);
     const sent: { t: string }[] = [];
     link.setSender((message) => sent.push(message));
     link.setMic("t1", true);
@@ -305,7 +321,7 @@ describe("voice link echo path", () => {
 
   it("without WebRTC, plays through Web Audio and holds the microphone while it plays", async () => {
     const h = harness({ webrtc: false });
-    const link = createVoiceLink(h.env);
+    const link = createVoiceLink(undefined, h.env);
     const sent: { t: string }[] = [];
     link.setSender((message) => sent.push(message));
     link.setMic("t1", true);
@@ -324,7 +340,7 @@ describe("voice link echo path", () => {
 
   it("without WebRTC, holds the microphone until all of a late burst has played", async () => {
     const h = harness({ webrtc: false });
-    const link = createVoiceLink(h.env);
+    const link = createVoiceLink(undefined, h.env);
     const sent: { t: string }[] = [];
     link.setSender((message) => sent.push(message));
     link.setMic("t1", true);
@@ -342,17 +358,20 @@ describe("voice link echo path", () => {
   });
 
   it("falls back to Web Audio when the loopback does not connect, and retries once the microphone is on", async () => {
-    const h = harness();
-    const link = createVoiceLink(h.env);
+    const h = harness({ safari: false });
+    const link = createVoiceLink(undefined, h.env);
     const sent: { t: string }[] = [];
     link.setSender((message) => sent.push(message));
     link.play(tone(480));
     await flush();
     expect(link.route()).toBe("pending");
-    vi.advanceTimersByTime(5_000);
+    const context = h.context();
+    for (let look = 0; look < 10; look++) {
+      context.currentTime += 0.5;
+      vi.advanceTimersByTime(500);
+    }
     expect(link.route()).toBe("direct");
     expect(FakePeer.all.every((peer) => peer.closed)).toBe(true);
-    const context = h.context();
     const output = context.nodes.find((node) => node.kind === "gain")!;
     expect(output.targets.has(context.destination)).toBe(true);
     // More sound does not try again on every frame.
@@ -371,7 +390,7 @@ describe("voice link echo path", () => {
 
   it("goes back to Web Audio when an established loopback fails", async () => {
     const h = harness();
-    const link = createVoiceLink(h.env);
+    const link = createVoiceLink(undefined, h.env);
     link.play(tone(480));
     await connectLoopback();
     FakePeer.all[1]!.ice("failed");
@@ -385,7 +404,7 @@ describe("voice link echo path", () => {
 
   it("closes the WebRTC path with the connection and makes it again for the next sound", async () => {
     const h = harness();
-    const link = createVoiceLink(h.env);
+    const link = createVoiceLink(undefined, h.env);
     link.setSender(() => undefined);
     link.play(tone(480));
     await connectLoopback();
@@ -398,6 +417,345 @@ describe("voice link echo path", () => {
     await connectLoopback();
     expect(FakePeer.all).toHaveLength(4);
     expect(link.route()).toBe("webrtc");
+    link.dispose();
+  });
+});
+
+type Sent = { t: string; tab: string; ok?: boolean; report?: MicReport };
+
+describe("a microphone that gives nothing", () => {
+  beforeEach(() => {
+    FakePeer.all = [];
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A link whose device answers each question with another track, once `answer` lets it. */
+  function device(options: { safari?: boolean; waits?: boolean } = {}) {
+    const h = harness(options);
+    const tracks: FakeTrack[] = [];
+    const answers: ((ok?: boolean) => void)[] = [];
+    h.env.getUserMedia = () =>
+      new Promise((resolve, reject) => {
+        const answer = (ok = true) => {
+          if (!ok) return reject(new Error("not allowed"));
+          const track = new FakeTrack(`mic ${tracks.length}`);
+          tracks.push(track);
+          resolve(new FakeStream([track]) as unknown as MediaStream);
+        };
+        if (options.waits) answers.push(answer);
+        else answer();
+      });
+    const sent: Sent[] = [];
+    const silent: boolean[] = [];
+    const link = createVoiceLink((is) => silent.push(is), h.env);
+    link.setSender((message) => sent.push(message as Sent));
+    const pass = async (ms: number, each: () => void = () => undefined) => {
+      await flush();
+      for (let at = 0; at < ms; at += 100) {
+        each();
+        vi.advanceTimersByTime(100);
+        await flush();
+      }
+    };
+    const pcm = () => sent.filter(({ t, report }) => t === "mic-pcm" && report === undefined);
+    const reports = () => sent.flatMap(({ report }) => report ?? []);
+    const states = () => sent.filter(({ t }) => t === "mic-state").map(({ ok }) => ok);
+    /** The context in which frames come, if any does. */
+    const recording = () =>
+      h.contexts.filter((context) => context.processor?.onaudioprocess != null);
+    const open = () => tracks.filter(({ stopped }) => !stopped);
+    return {
+      ...h,
+      link,
+      sent,
+      silent,
+      tracks,
+      answers,
+      pass,
+      pcm,
+      reports,
+      states,
+      recording,
+      open,
+    };
+  }
+  const says = (context: FakeContext, value = 0.1) => {
+    context.currentTime += 0.1;
+    micFrames(context, value);
+  };
+
+  it("is recorded in a fresh context, with the same answer of the device", async () => {
+    const d = device({ safari: false });
+    d.link.unlock();
+    d.link.setMic("t1", true);
+    await d.pass(100);
+    expect(d.contexts).toHaveLength(1);
+    // The context says that it runs, and no frame comes.
+    await d.pass(1_000);
+    expect(d.contexts).toHaveLength(2);
+    expect(d.contexts[0]!.state).toBe("closed");
+    expect(d.recording()).toEqual([d.context()]);
+    expect(d.tracks).toHaveLength(1);
+    await d.pass(3_000, () => says(d.context()));
+    expect(d.contexts).toHaveLength(2);
+    expect(d.pcm()).toHaveLength(30);
+    // The page is told once.
+    expect(d.states()).toEqual([true]);
+    expect(d.silent).toEqual([]);
+    d.link.setMic("t1", false);
+    expect(d.reports()).toMatchObject([
+      { isOn: false, frames: 30, level: "loud", renewed: 1, context: "running", rate: 24_000 },
+    ]);
+    d.link.dispose();
+  });
+
+  it("is asked for again where that does not help, a few times, and then the person is told", async () => {
+    const d = device({ safari: false });
+    d.link.setMic("t1", true);
+    await d.pass(2_100);
+    expect([d.contexts.length, d.tracks.length]).toEqual([3, 2]);
+    expect(d.open()).toEqual([d.tracks[1]]);
+    await d.pass(20_000);
+    expect([d.contexts.length, d.tracks.length]).toEqual([5, 3]);
+    expect(d.silent).toEqual([true]);
+    expect(d.reports()).toMatchObject([{ isOn: true, frames: 0, level: "silent", renewed: 4 }]);
+    // Some things start only as the person acts.
+    d.link.unlock();
+    await flush();
+    expect(d.contexts).toHaveLength(6);
+    await d.pass(1_000, () => says(d.context()));
+    expect(d.silent).toEqual([true, false]);
+    expect(d.pcm()).toHaveLength(10);
+    d.link.dispose();
+    expect(d.open()).toEqual([]);
+  });
+
+  it("is told of when all it gives is silence, not when a person says nothing for a while", async () => {
+    const d = device({ safari: false });
+    d.link.setMic("t1", true);
+    await d.pass(8_000, () => says(d.context(), 0));
+    expect(d.silent).toEqual([true]);
+    // Once more from the start before that.
+    expect(d.tracks).toHaveLength(2);
+    await d.pass(1_000, () => says(d.context(), 0.001));
+    expect(d.silent).toEqual([true, false]);
+    await d.pass(30_000, () => says(d.context(), 0));
+    expect(d.silent).toEqual([true, false]);
+    expect(d.tracks).toHaveLength(2);
+    d.link.setMic("t1", false);
+    expect(d.reports().at(-1)).toMatchObject({ isOn: false, level: "quiet", renewed: 1 });
+    d.link.dispose();
+  });
+
+  it("is asked for again when the device has ended or muted it", async () => {
+    for (const what of ["ended", "muted"]) {
+      const d = device({ safari: false });
+      d.link.setMic("t1", true);
+      await d.pass(1_000, () => says(d.context()));
+      if (what === "ended") d.tracks[0]!.readyState = "ended";
+      else d.tracks[0]!.muted = true;
+      await d.pass(1_200, () => says(d.context(), 0));
+      expect(d.tracks).toHaveLength(2);
+      expect(d.open()).toEqual([d.tracks[1]]);
+      d.link.dispose();
+    }
+  });
+
+  it("goes on as the page is seen again, and is left alone while it is not", async () => {
+    const d = device();
+    d.link.unlock();
+    d.link.setMic("t1", true);
+    await d.pass(1_000, () => says(d.context()));
+    const before = d.contexts.length;
+    d.document.visibilityState = "hidden";
+    // A computer's goes on in the background.
+    await d.pass(1_000, () => says(d.context()));
+    expect(d.pcm()).toHaveLength(20);
+    // A phone's stands still.
+    d.context().state = "interrupted";
+    await d.pass(10_000);
+    expect(d.contexts).toHaveLength(before);
+    d.document.visibilityState = "visible";
+    d.link.seen();
+    await d.pass(1_100);
+    expect(d.contexts).toHaveLength(before + 1);
+    await d.pass(1_000, () => says(d.context()));
+    expect(d.pcm()).toHaveLength(30);
+    expect(d.states()).toEqual([true]);
+    expect(d.silent).toEqual([]);
+    d.link.dispose();
+  });
+
+  it("starts in a context of its own in Safari, whose session changes with it", async () => {
+    const d = device();
+    d.link.unlock();
+    d.link.setMic("t1", true);
+    await flush();
+    expect(d.contexts.map(({ state }) => state)).toEqual(["closed", "running"]);
+    expect(d.recording()).toEqual([d.context()]);
+    // Not while something is heard in the one there is.
+    d.link.play(encodeVoiceSamples(new Float32Array(24_000).fill(0.5)));
+    d.link.setMic("t1", false);
+    d.link.setMic("t1", true);
+    await flush();
+    expect(d.contexts).toHaveLength(2);
+    d.link.dispose();
+  });
+
+  it("is open once, whatever the order of on, off and the device's answers", async () => {
+    const d = device({ safari: false, waits: true });
+    d.link.setMic("t1", true);
+    d.link.setMic("t1", false);
+    d.link.setMic("t1", true);
+    // One question, and its answer is for who wants it now.
+    expect(d.answers).toHaveLength(1);
+    d.answers[0]!();
+    await flush();
+    expect(d.states()).toEqual([true]);
+    expect(d.recording()).toHaveLength(1);
+    // Off, and on for another tab, while the device is asked again.
+    d.link.setMic("t1", false);
+    d.link.setMic("t1", true);
+    d.link.setMic("t2", true);
+    expect(d.answers).toHaveLength(2);
+    d.answers[1]!();
+    await flush();
+    expect(d.open()).toEqual([d.tracks[1]]);
+    says(d.context());
+    expect(d.pcm().map(({ tab }) => tab)).toEqual(["t2"]);
+    // Nobody wants it by the time of the answer.
+    d.link.setMic("t2", false);
+    d.link.setMic("t2", true);
+    d.link.setMic("t2", false);
+    d.answers[2]!();
+    await flush();
+    expect(d.open()).toEqual([]);
+    expect(d.recording()).toEqual([]);
+    d.link.dispose();
+  });
+
+  it("says that it is not allowed to who asked, and to nobody who has it already", async () => {
+    const d = device({ safari: false, waits: true });
+    d.link.setMic("t1", true);
+    d.answers[0]!(false);
+    await flush();
+    expect(d.states()).toEqual([false]);
+    d.link.setMic("t1", true);
+    d.answers[1]!();
+    await flush();
+    d.tracks[0]!.readyState = "ended";
+    await d.pass(1_100);
+    expect(d.answers).toHaveLength(3);
+    d.answers[2]!(false);
+    await flush();
+    expect(d.states()).toEqual([false, true]);
+    // It is asked for again.
+    await d.pass(1_100);
+    expect(d.answers).toHaveLength(4);
+    d.answers[3]!();
+    await d.pass(500, () => says(d.context()));
+    expect(d.pcm()).toHaveLength(5);
+    d.link.dispose();
+  });
+
+  it("is reported with a frame that an older gateway passes on unheard", async () => {
+    const d = device({ safari: false });
+    d.link.setMic("t1", true);
+    await d.pass(500, () => says(d.context()));
+    d.link.setSender(null);
+    const last = d.sent.at(-1) as unknown as { pcm: string; report: MicReport };
+    expect(last.report).toEqual({
+      ...{ isOn: false, seconds: 0, frames: 5, held: 0, level: "loud", renewed: 0 },
+      ...{ context: "running", rate: 24_000, route: "pending" },
+    });
+    expect(last.pcm).toBe(encodeVoiceSamples(new Float32Array(240)));
+    d.link.dispose();
+  });
+});
+
+describe("a context that plays nothing", () => {
+  beforeEach(() => {
+    FakePeer.all = [];
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const tone = encodeVoiceSamples(new Float32Array(2_400).fill(0.5));
+  const pass = (ms: number, each: () => void = () => undefined) => {
+    for (let at = 0; at < ms; at += 100) {
+      each();
+      vi.advanceTimersByTime(100);
+    }
+  };
+
+  it("is thrown away where its clock stands, a few times, until the person acts", async () => {
+    const h = harness();
+    const link = createVoiceLink(undefined, h.env);
+    pass(3_000, () => {
+      link.play(tone);
+      h.context().currentTime += 0.1;
+    });
+    expect(h.contexts).toHaveLength(1);
+    pass(1_100, () => link.play(tone));
+    expect(h.contexts).toHaveLength(2);
+    expect(h.contexts[0]!.state).toBe("closed");
+    pass(60_000, () => link.play(tone));
+    expect(h.contexts).toHaveLength(5);
+    link.unlock();
+    pass(1_100, () => link.play(tone));
+    expect(h.contexts).toHaveLength(6);
+    link.dispose();
+  });
+
+  it("waits for the person's first action where the browser wants one", async () => {
+    const h = harness();
+    const link = createVoiceLink(undefined, h.env);
+    link.play(tone);
+    h.context().state = "suspended";
+    pass(10_000, () => link.play(tone));
+    expect(h.contexts).toHaveLength(1);
+    link.dispose();
+  });
+
+  it("is made anew on the way back to the page, by itself or as the person acts", async () => {
+    for (const state of ["interrupted", "running"]) {
+      const h = harness();
+      const link = createVoiceLink(undefined, h.env);
+      link.unlock();
+      h.context().state = state;
+      link.seen();
+      pass(1_100);
+      expect(h.contexts[0]!.state).toBe("closed");
+      link.unlock();
+      expect(h.contexts).toHaveLength(2);
+      // One that goes on stays.
+      link.seen();
+      pass(3_000, () => (h.context().currentTime += 0.1));
+      h.context().state = "interrupted";
+      link.unlock();
+      expect(h.contexts).toHaveLength(3);
+      link.dispose();
+    }
+  });
+
+  it("gets another WebRTC path where the one it had did not come back with the page", async () => {
+    const h = harness();
+    const link = createVoiceLink(undefined, h.env);
+    link.play(tone);
+    await connectLoopback();
+    link.seen();
+    expect(link.route()).toBe("webrtc");
+    FakePeer.all[1]!.iceConnectionState = "disconnected";
+    link.seen();
+    expect(link.route()).toBe("pending");
+    link.play(tone);
+    await connectLoopback();
+    expect(link.route()).toBe("webrtc");
+    expect(h.body.children.size).toBe(1);
     link.dispose();
   });
 });

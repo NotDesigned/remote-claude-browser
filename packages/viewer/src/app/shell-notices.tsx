@@ -13,6 +13,8 @@ export interface ShellBannersProps {
   clipboardError: string | null;
   /** Claude's panel did not open just now. */
   claudePanelFailed: boolean;
+  /** The microphone is on, and gives nothing but silence. */
+  micSilent: boolean;
   buildStale: boolean;
   /** Presence controls; a fixture page shows them. */
   presence: {
@@ -28,6 +30,7 @@ export function ShellBanners({
   pageState,
   clipboardError,
   claudePanelFailed,
+  micSilent,
   buildStale,
   presence,
 }: ShellBannersProps) {
@@ -50,6 +53,11 @@ export function ShellBanners({
       {claudePanelFailed && (
         <p class="message shell-banner" data-tone="warn" role="alert">
           Claude 面板没有打开。扩展可能还在下载，请过一会儿再试。
+        </p>
+      )}
+      {micSilent && (
+        <p id="mic-silent" class="message shell-banner" data-tone="warn" role="status">
+          麦克风没有声音，请检查它是否被静音、正被别的应用使用，或没有允许浏览器使用。
         </p>
       )}
       {buildStale && !updateLater && (

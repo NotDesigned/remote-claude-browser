@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { createDownsampler } from "./voice";
+import { createDownsampler } from "./microphone";
 
 describe("createDownsampler", () => {
   it("halves the rate by averaging", () => {

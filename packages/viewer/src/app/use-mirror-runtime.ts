@@ -86,7 +86,7 @@ export function useMirrorRuntime(options: MirrorRuntimeHookOptions): MirrorRunti
   };
 
   useEffect(() => {
-    const voice = createVoiceLink();
+    const voice = createVoiceLink((silent) => dispatch({ type: "mic-silent", silent }));
     voiceRef.current = voice;
     const unlock = () => voice.unlock();
     window.addEventListener("pointerdown", unlock, true);
@@ -157,6 +157,7 @@ export function useMirrorRuntime(options: MirrorRuntimeHookOptions): MirrorRunti
       const runtime = live();
       runtime?.socket?.setVisible(!document.hidden);
       if (document.hidden) return;
+      voiceRef.current?.seen();
       runtime?.presentation.seen();
       runtime?.socket?.probe();
     };

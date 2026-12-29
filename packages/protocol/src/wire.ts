@@ -53,6 +53,7 @@ import type { NotifyContent, NotifyEventType, NotifyPermission, NotifyPolicy } f
 import type { eventWithTime } from "./rrweb";
 import { SCRIPT_ANIMATIONS } from "./script-animations";
 import { withoutSteps, withSteps } from "./node-ids";
+import type { MicReport } from "./voice";
 
 /** A tab is identified by its CDP targetId. */
 export type TabId = string;
@@ -631,8 +632,11 @@ export type Up =
    * clients must never put a viewer id on this envelope.
    */
   | { t: "rtc-sig"; tab: TabId; lane: string; payload: unknown }
-  /** This device's microphone, for the remote page; see encodeVoiceSamples. */
-  | { t: "mic-pcm"; tab: TabId; pcm: string }
+  /**
+   * This device's microphone, for the remote page; see encodeVoiceSamples. With `report` it is no more than
+   * that, for the gateway's log.
+   */
+  | { t: "mic-pcm"; tab: TabId; pcm: string; report?: MicReport }
   /** Whether this device could open its microphone when the remote page asked. */
   | { t: "mic-state"; tab: TabId; ok: boolean }
   /**
