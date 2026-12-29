@@ -1,12 +1,15 @@
 import type { TabId, InputUp } from "@mirror/protocol";
 import { createCompositionGuard } from "./input/composition-guard";
 import { isPasteShortcut, keyEventMessage, sendKeyPress } from "./input/encode";
+import { pastedFiles } from "./input/keys";
 
 interface PxKeyboardOptions {
   /** The surface the textarea serves: the pixel canvas, or the page mode's replay iframe. */
   canvas: HTMLElement;
   tab: TabId;
   send(message: InputUp): void;
+  /** Files that are pasted, such as a copied picture. */
+  onPasteFiles?: ((tab: TabId, files: File[]) => void) | undefined;
   /**
    * Pixel mode: keys pressed on the canvas itself are handled here and focusing the canvas
    * focuses the textarea. Page mode has its own key capture inside the replay and sets false.
@@ -174,6 +177,8 @@ export function attachPxKeyboard(options: PxKeyboardOptions) {
     const text = event.clipboardData?.getData("text/plain");
     if (text === undefined) return;
     event.preventDefault();
+    const files = options.onPasteFiles === undefined ? [] : pastedFiles(event.clipboardData);
+    if (files.length > 0) options.onPasteFiles?.(options.tab, files);
     committedText = null;
     commit(text);
   };

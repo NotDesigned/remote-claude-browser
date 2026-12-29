@@ -44,6 +44,8 @@ export interface PxViewOptions {
    * first. True when typing goes on there, and the hidden field is not to take over.
    */
   beforePress?(point: { x: number; y: number }): boolean;
+  /** Files that are pasted while the picture has the focus. */
+  onPasteFiles?(tab: TabId, files: File[]): void;
   createImage?: () => HTMLImageElement;
   /** A picture reached the canvas. */
   onPaint?(): void;
@@ -153,6 +155,7 @@ export function createPxView(options: PxViewOptions): PxView {
         tab,
         send: options.send,
         beforePress: options.beforePress,
+        onPasteFiles: options.onPasteFiles,
       });
     }
     compareWidth();
@@ -565,6 +568,7 @@ interface PxInputOptions {
   tab: TabId;
   send(message: SocketUp): void;
   beforePress?: PxViewOptions["beforePress"];
+  onPasteFiles?: PxViewOptions["onPasteFiles"];
   now?: () => number;
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
