@@ -47,6 +47,8 @@ const DISTRUST_MS = 30_000;
 const DISTRUST_PX = 100;
 /** The page rounds each step for itself: a place found is off from what it was told by up to this. */
 const AMISS_PX = 24;
+/** So much of the copy at the other end of the picture is hardly seen. */
+const TURN_PX = 4;
 /** Two pictures with less of their text in common than this do not say how far they are apart. */
 const LEAST_COMMON = 0.15;
 /** The browser's own bar shades the first rows of a picture, as what lies over it does those beside. */
@@ -216,8 +218,8 @@ interface Scroll extends Shown {
   before: { marks: Marks; shift: number } | null;
   /** Page mode's copy here; not asked for before the hand has been followed once. */
   under?: Under | null;
-  /** The picture whose text is moved has not said yet where the copy is to be. */
-  unseen: boolean;
+  /** The end of the picture whose text is moved that has said where the copy is to be: its lower one, or not. */
+  looked: boolean | null;
   /** Where this picture and those after it are is a guess: they have nothing in common with the one before. */
   guessed: number | null;
   /** The picture has been drawn where the hand is. */
@@ -390,20 +392,22 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       };
     };
     // Looking takes a frame or two at first, and the hand is to be followed at once.
-    if (current.unseen && current.moved) {
+    const down = shown > text.at;
+    // A hand that comes to rest turns with each picture, by next to nothing.
+    const turns = current.looked !== down && Math.abs(shown - text.at) > TURN_PX;
+    if ((current.looked === null || turns) && current.moved) {
       if (current.under === undefined)
         current.under =
           foundFor(current) ?? options.under?.(start.x, start.y, current.area) ?? null;
       if (text.open.length > 0 && text.nth >= (current.guessed ?? 0)) {
-        const amiss =
-          current.under?.look(text.picture, text.at, shown > text.at, text.open) ?? null;
+        const amiss = current.under?.look(text.picture, text.at, down, text.open) ?? null;
         if (amiss !== null && current.guessed !== null) {
           for (const one of new Set([current, text, asked]))
             if (one !== null && one.nth >= current.guessed) one.at += amiss;
           current.guessed = null;
         }
       }
-      current.unseen = false;
+      current.looked = down;
     }
     current.moved = true;
     const open = current.open.map(pixels);
@@ -417,17 +421,23 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
     // The copy has those rows without the shade, and the line whole that the picture ends within.
     const edge = lies ? Math.round(EDGE_ROWS * scaleY) : 0;
     const end = Math.max(edge, Math.round((taken ?? 0) * scaleY));
-    const above = shown > text.at ? edge : end;
+    const above = down ? edge : end;
     // The newest picture may have more pixels: one of a still page has.
-    const [across, down] = [text.picture.width / canvas.width, text.picture.height / canvas.height];
-    for (const from of text.open.map(pixels))
+    const [across, along] = [
+      text.picture.width / canvas.width,
+      text.picture.height / canvas.height,
+    ];
+    // Where a picture is that has nothing in common with the one before was only guessed: beside the copy,
+    // which is where the hand is, it would be text of another place.
+    const isGuess = lies && current.guessed !== null && text.nth >= current.guessed;
+    for (const from of isGuess ? [] : text.open.map(pixels))
       for (const to of open) {
         // Only text, and what of it lands where the area is open now.
         const left = { ...from, y: from.y + offset + above, h: from.h - edge - end };
         const part = intersection(left, to);
         if (part === null) continue;
         const { x, y, w, h } = part;
-        const source = [x * across, (y - offset) * down, w * across, h * down] as const;
+        const source = [x * across, (y - offset) * along, w * across, h * along] as const;
         context.drawImage(text.picture, ...source, x, y, w, h);
       }
   };
@@ -565,7 +575,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       timed: [],
       marks,
       before: null,
-      unseen: true,
+      looked: null,
       guessed: null,
       moved: false,
       paper: paperColour(pixels),
@@ -647,7 +657,7 @@ export function createPictureScroll(options: PictureScrollOptions): PictureScrol
       asked = null;
       if (now && scroll) {
         scroll.text = { ...now, open: textIn(scroll.area) };
-        scroll.unseen = true;
+        scroll.looked = null;
         schedule();
       } else answered = now ?? answered;
       discard(now, before);

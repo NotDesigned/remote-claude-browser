@@ -6,6 +6,7 @@
 //   pnpm bench:picture --out before.json --path grab --rtt 130 --only wheel,drag --device phone
 //   pnpm bench:picture --like                       (lines that are all alike, and what comes and goes)
 //   pnpm bench:picture --numbered                   (a list, whose lines differ by a number)
+//   pnpm bench:picture --code                       (half of it is code, whose lines are higher here)
 //   pnpm bench:picture --only changes               (lines out of sight change between two scrolls, or in one)
 //   pnpm bench:picture --compare before.json after.json
 //   pnpm test:picture-scroll                        (--check: fails when the picture waits for the
@@ -72,6 +73,8 @@ const { values: args, positionals } = parseArgs({
     like: { type: "boolean", default: false },
     /** Lines that differ by a number, and are some lines further up where the page is replayed. */
     numbered: { type: "boolean", default: false },
+    /** Code, which this computer draws with another font, and whose lines are 2 px higher then. */
+    code: { type: "boolean", default: false },
     /** Milliseconds of every 100 the page keeps its main thread to itself. */
     busy: { type: "string", default: "0" },
     /** A video of so many pixels a side plays in the page: more than a slow link carries. */
@@ -140,6 +143,7 @@ interface Picture {
   top?: number;
   torn: number;
   old: number;
+  seam: number;
   covered: number;
   smeared: number;
   astray: number;
@@ -191,6 +195,8 @@ const wrong: string[] = [];
 /** Far below the round trip a check is made at, and above what a slow machine takes for a frame. */
 const AT_ONCE_MS = 150;
 const MOST_BACK_PX = 3;
+/** Half a line. */
+const MOST_SEAM_PX = 20;
 /** A round in which the picture stood still for longer, while it was to move, is told in the log. */
 const LONG_GAP_MS = 500;
 /** So often a moment. */
@@ -308,7 +314,15 @@ async function runPath(path: string) {
       action: "go",
       url:
         fixtureUrl +
-        (args.framed ? "framed" : args.like ? "?like" : args.numbered ? "?numbered" : ""),
+        (args.framed
+          ? "framed"
+          : args.like
+            ? "?like"
+            : args.numbered
+              ? "?numbered"
+              : args.code
+                ? "?code"
+                : ""),
     });
     // The page first, then its picture: a capture cannot begin on a page that is being left.
     await page.waitForFunction(
@@ -343,6 +357,13 @@ async function runPath(path: string) {
       null,
       { timeout: 60_000, polling: 100 },
     );
+    if (args.code)
+      await page.evaluate(() => {
+        const copy = document.querySelector<HTMLIFrameElement>("#mirror-host iframe")!;
+        const style = document.createElement("style");
+        style.textContent = ".code{height:42px!important}.code p{font-family:serif!important}";
+        copy.contentDocument!.documentElement.append(style);
+      });
     await delay(2_500);
     if (args.check && device === "desktop") {
       await remote("bench.renew()");
@@ -372,7 +393,8 @@ async function runPath(path: string) {
       const { top, fitted } = await page.evaluate(() =>
         (window as unknown as Bench).bench.replayed(),
       );
-      const known = !args.framed && !args.like && !args.numbered && !only.has("changes");
+      const known =
+        !args.framed && !args.like && !args.numbered && !args.code && !only.has("changes");
       const off = known ? Math.abs(top - Number(await remote("bench.place()"))) : 0;
       expectation(key, `the page came back ${Math.round(off)} px off`, off <= 3);
       expectation(key, `${fitted} boxes are as wide as in the picture still`, fitted === 0);
@@ -611,24 +633,25 @@ async function run(scene: Scene, name: "wheels" | "drag") {
     Object.keys(rows[0]!).map((measure) => {
       const values = rows.map((one) => one[measure]!).filter(Number.isFinite);
       // Mistakes count at their worst, times at their middle.
-      const at = /worst|torn|smeared|back|off/.test(measure) ? 1 : 0.5;
+      const at = /worst|torn|seam|smeared|back|off/.test(measure) ? 1 : 0.5;
       return [measure, round1(percentile(values, at) ?? undefined)];
     }),
   );
   row.torn = Math.max(row.torn!, before.torn!);
   row.blankFirst = before.blankWorst!;
   result[`${key} ${name}`] = row;
-  const { late, glidePx, smeared, back, torn, offPage, blankWorst, blankFirst } = row as Record<
-    string,
-    number
-  >;
+  const { late, glidePx, smeared, back, torn, seam, offPage, blankWorst, blankFirst } =
+    row as Record<string, number>;
   expectation(`${key} ${name}`, `${late} ms behind the hand`, late! < AT_ONCE_MS);
   expectation(`${key} ${name}`, `${smeared} frames with a moved header or button`, smeared === 0);
   expectation(`${key} ${name}`, `went back by ${back} px`, back! <= MOST_BACK_PX);
-  expectation(`${key} ${name}`, `${torn} lines in the wrong place`, torn! <= 2);
+  if (args.code)
+    expectation(`${key} ${name}`, `the page is ${seam} px off its picture`, seam! <= MOST_SEAM_PX);
+  else expectation(`${key} ${name}`, `${torn} lines in the wrong place`, torn! <= 2);
   expectation(`${key} ${name}`, `came to rest ${offPage} px off the page`, offPage! <= 2);
-  // Little or nothing tells lines apart that are alike: what no picture shows of them stays blank.
-  if (!args.like && !args.numbered)
+  // Little or nothing tells lines apart that are alike, or in another font as far as a picture shows: what is on
+  // none of them stays blank.
+  if (!args.like && !args.numbered && !args.code)
     for (const blank of [blankFirst!, blankWorst!])
       expectation(`${key} ${name}`, `${blank} % without its lines`, blank <= 10);
   if (name === "drag") expectation(`${key} drag`, `glided ${glidePx} px`, glidePx! > 400);
@@ -770,6 +793,7 @@ function measure(
     ),
     blankWorst: Math.round(100 * Math.max(0, ...moving.map(({ covered }) => 1 - covered))),
     torn: Math.max(0, ...moving.map(({ torn }) => torn)),
+    seam: Math.max(0, ...moving.map(({ seam }) => seam)),
     // On the page of like lines the header comes and goes.
     smeared: moving.filter(({ smeared, astray }) => astray > 0 || (!args.like && smeared > 0))
       .length,

@@ -286,6 +286,40 @@ describe("a picture that scrolls with the hand", () => {
     expect(canvas.pixels[HEIGHT / 2]).toBe(ink(HEIGHT / 2 + 1800 + 50 - amiss));
   });
 
+  it("shows no picture beside the page itself as long as nothing says where that picture is", () => {
+    let amiss: number | null = null;
+    const { wheel, frame, canvas, scroll, isNew, answers } = setup(
+      [area()],
+      true,
+      {},
+      {
+        look: () => amiss,
+        show: () => 0,
+        lost: () => {},
+        far: () => {},
+        stands: () => true,
+        end: () => {},
+      },
+    );
+    wheel(400);
+    frame();
+    const last = wheel(400);
+    frame();
+    scroll.taken(last, false);
+    // It has nothing in common with the one before, and nor does the page itself know it.
+    isNew(1800);
+    answers();
+    wheel(50);
+    frame();
+    frame();
+    expect(canvas.pixels.slice(HEADER)).toEqual(Array(HEIGHT - HEADER).fill(CLEAR));
+    amiss = 40;
+    answers();
+    frame();
+    frame();
+    expect(canvas.pixels[HEIGHT / 2]).toBe(ink(HEIGHT / 2 + 1800 + 50 - amiss));
+  });
+
   it.each([
     ["finds the place of the page itself while nobody scrolls", ink, true, 1],
     // It shows another page, or another part of this one: what was found is none of it.

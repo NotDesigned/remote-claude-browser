@@ -97,13 +97,17 @@
     /** The page itself is seen there, under the picture. */
     const clear = (y) => data[(y * strip.width + CELL / 2) * 4 + 3] === 0;
     const tops = [];
+    const seen = [];
     let covered = 0;
     let old = 0;
     /** A line of the page says how far that is scrolled, by where it is. */
-    const see = (row, y) => {
+    const see = (row, y, isCopy) => {
       const place = probe.places ? probe.places[row] : row * ROW;
       if (place === undefined) old++;
-      else tops.push(place - y + HEADER);
+      else {
+        tops.push(place - y + HEADER);
+        seen.push({ y, isCopy, top: place - y });
+      }
       covered += Math.min(ROW, last - y);
     };
     const first = HEADER + 2;
@@ -121,12 +125,13 @@
           parity ^= 1;
         }
       if (dark(13, at) === (parity === 1)) continue;
-      see(row, y);
+      see(row, y, false);
     }
     if (Array.from({ length: last - first }, (_, y) => first + y).some(clear))
       for (const { row, y } of replayed(height)) {
-        if (y <= first || y >= last || !clear(y)) continue;
-        see(row, y);
+        // Of a few pixels at the end of the picture nobody can tell a line.
+        if (y <= first || y >= last || !clear(y) || !clear(Math.min(y + 8, last - 1))) continue;
+        see(row, y, true);
       }
     const pixel = (x, y) => [
       ...data.slice((y * strip.width + x) * 4, (y * strip.width + x) * 4 + 3),
@@ -144,6 +149,7 @@
       const placed = y > button - 3 && y < button + BUTTON.height + 2;
       if (!placed && near(pixel(BUTTON.x - LEFT, y), [255, 0, 255])) astray++;
     }
+    seen.sort((a, b) => a.y - b.y);
     const sorted = [...tops].sort((a, b) => a - b);
     const top = sorted[sorted.length >> 1];
     return {
@@ -151,6 +157,14 @@
       // Lines of the picture that disagree about where the page is, and those that it has no longer.
       torn: tops.filter((value) => Math.abs(value - top) > 2).length,
       old,
+      // How far apart the page and its picture are where they meet.
+      seam: Math.max(
+        0,
+        ...seen.map((one, nth) => {
+          const next = seen[nth + 1];
+          return next && next.isCopy !== one.isCopy ? Math.abs(next.top - one.top) : 0;
+        }),
+      ),
       covered: Math.min(1, (covered + ROW) / (last - first)),
       // The header or the composer not where it belongs, and rows of the header or button elsewhere.
       smeared,

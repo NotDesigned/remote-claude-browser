@@ -5,6 +5,8 @@
      `?like`: each line has the same words, and only while it scrolls the page has a button to its end
      and a header that slides in on the way up.
      `?numbered`: a list, whose lines differ by a number.
+     `?code`: every other screen of it is code, which the bench has drawn higher and with another font where the
+     page is replayed.
      Far above what is scrolled over, boxes have a scrollbar here and none where the page is replayed:
      its lines are a line and a bit further up there, and those of the list ten, whose numbers look
      most alike. And they begin further to the right in a wider page: the one replayed has to be as
@@ -81,6 +83,9 @@
         white-space: nowrap;
         overflow: hidden;
       }
+      .code p {
+        font-family: monospace;
+      }
       #thread {
         padding: 48px 0 8px 12px;
       }
@@ -136,6 +141,7 @@
       const query = new URLSearchParams(location.search);
       const like = query.has("like");
       const numbered = query.has("numbered");
+      const code = query.has("code");
       let scroller = document.getElementById("scroller");
       let thread = document.getElementById("thread");
       let seed = 7;
@@ -156,7 +162,7 @@
           cells += `<i class="${on ? "on" : ""}"></i>`;
         }
         cells += `<i class="${parity ? "" : "on"}"></i>`;
-        return `<div class="row">${cells}<p>${like ? same : numbered ? `Order ${10000 + row} shipped` : line()}</p></div>`;
+        return `<div class="row${code && row % 40 < 20 ? " code" : ""}">${cells}<p>${like ? same : numbered ? `Order ${10000 + row} shipped` : line()}</p></div>`;
       };
       while (made < ROWS) {
         if (made % 200 === 100 && made < 700)

@@ -5,8 +5,10 @@
  * The copy is laid out by this browser: far down a long conversation it can be hundreds of pixels apart
  * from the page, and which of the page's positions a picture shows, nobody knows (px-shift.ts). So the
  * copy is placed by what both show: words of it, drawn as it draws them, are looked for in the picture,
- * near where the two meet. Where they are not there, or not where their neighbours are, the copy is
- * laid out otherwise or shows something else, and nothing of it is shown.
+ * near where the two meet. Code is often in another font here, and each of its lines a little higher or
+ * lower: those are followed by their rows, from the nearest words that were found. Where neither says
+ * anything, or not what their neighbours do, the copy is laid out otherwise or shows something else, and
+ * nothing of it is shown.
  *
  * Positions are the page's CSS pixels. `at` is where a picture is, as px-scroll.ts counts it.
  */
@@ -26,10 +28,14 @@ const COMMON_LETTERS = 2 / 3;
 const MOST_WORDS = 10;
 /** They are looked for again once what was found is further from there than this. */
 const FAR_PX = 160;
+/** And what was found does not stand for what is further from it than this, which may be laid out otherwise here. */
+const UNSEEN_PX = 400;
 /** So many of the nearest that the picture has room for say together how well they fit it. */
 const NEAREST = 5;
 /** And of the very nearest this many, and one more, all but one must be there. */
 const LEAST_FOUND = 3;
+/** Fewer do where they need only be where they were. */
+const LEAST_KNOWN = 2;
 /**
  * How alike some words and a picture are at least, 1 being the same: it may be blurred, and drawn by
  * another browser with another font. Of words that are not there a third is.
@@ -70,6 +76,14 @@ const AGAIN_MS = 500;
 const ALIKE_MANY = 0.25;
 const CLEARLY_MANY = 0.1;
 const LEAST_MANY = 6;
+/** So many lines near the edge say by their rows alone where they are, if they are not off by half of one. */
+const ROWS = 6;
+/** Two of them are no further apart than this, or there is something else in between. */
+const APART_ROWS_PX = 100;
+/** No more of their width is looked at. */
+const MOST_ROW_PX = 320;
+/** With so much more ink than the rows between them they are lines, and half of what they have. */
+const LEAST_INK = 3;
 
 export interface Rect {
   x: number;
@@ -129,6 +143,7 @@ interface Words {
   /** They are drawn that much further down in there than they are. */
   low: number;
   drawn: Grey;
+  font: string;
 }
 
 /** Some words of a line of the copy. `like`: another line in the same column looks like them. */
@@ -142,10 +157,21 @@ interface Said {
 /** A line that the picture ends within is no higher. */
 const LINE_PX = 40;
 
-/** Something of the copy, and where the page has it. */
+/** Something of the copy, and where the page has it; and the line in it that was found, which may be far down it. */
 interface Held {
   element: Element;
   at: number;
+  line: number;
+}
+
+/** A line of the copy, in the window's pixels. */
+interface Line {
+  element: Element;
+  left: number;
+  right: number;
+  /** Its middle. */
+  y: number;
+  height: number;
 }
 
 export interface Under {
@@ -306,6 +332,8 @@ export function spreadLines<Line extends { like: boolean }>(all: Line[]): Line[]
       );
 }
 
+const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
+
 /** Null where the copy has no such box to scroll. */
 export function createUnder(
   options: UnderOptions,
@@ -377,7 +405,15 @@ export function createUnder(
       pad.fillText(words, box.left - x, Math.round(line));
       const elementTop = element.getBoundingClientRect().top + top;
       const low = Math.round(line) - line;
-      return { element, top: elementTop, x: x + left, y: y + top, low, drawn: grey() };
+      return {
+        element,
+        top: elementTop,
+        x: x + left,
+        y: y + top,
+        low,
+        drawn: grey(),
+        font: style.font,
+      };
     });
   };
 
@@ -421,6 +457,77 @@ export function createUnder(
     return { find, room, together };
   };
 
+  /** The fonts of words that were found. Others in them are not there if they are not found. */
+  const fonts = new Set<string>();
+  /**
+   * The lines from one height of the page to another, if all beyond the first are in a font that was never
+   * found, none can be broken otherwise in another font, and there is nothing but lines.
+   */
+  const rowsBetween = (first: number, last: number): Line[] | null => {
+    const [from, to] = [Math.min(first, last) - 1, Math.max(first, last) + 1];
+    const range = scroller.ownerDocument.createRange();
+    const view = scroller.ownerDocument.defaultView!;
+    const lines = new Map<number, Line>();
+    for (const text of textBetween(scroller, from - top, to - top)) {
+      if (text.data.trim() === "") continue;
+      const element = text.parentElement!;
+      const { whiteSpace, font } = view.getComputedStyle(element);
+      if (!/^(pre|nowrap)$/.test(whiteSpace)) return null;
+      const isFound = fonts.has(font) && text.data.search(WORDS) >= 0;
+      range.selectNodeContents(text);
+      for (const { left, right, top: above, bottom, height } of range.getClientRects()) {
+        const y = (above + bottom) / 2 + top;
+        if (y < from || y > to || right - left < 1) continue;
+        if (isFound && Math.abs(y - first) > LINE_PX / 2) return null;
+        const line = lines.get(Math.round(y)) ?? { element, left, right, y, height };
+        line.left = Math.min(line.left, left);
+        line.right = Math.max(line.right, right);
+        lines.set(Math.round(y), line);
+      }
+    }
+    const all = [...lines.values()].sort((a, b) => a.y - b.y);
+    const ys = [from, ...all.map(({ y }) => y), to];
+    return ys.some((y, nth) => y - (ys[nth - 1] ?? y) > APART_ROWS_PX) ? null : all;
+  };
+
+  /** How much further down than here the picture has these lines, if it is about `known`: by their rows alone. */
+  const rowsOff = (lines: readonly Line[], picture: HTMLCanvasElement, known: number) => {
+    const pitch = Math.min(...lines.slice(1).map(({ y }, nth) => y - lines[nth]!.y));
+    const x = Math.min(...lines.map((one) => one.left));
+    const y = Math.floor(lines[0]!.y + known - pitch);
+    const right = Math.max(...lines.map((one) => one.right));
+    const width = Math.ceil(Math.min(MOST_ROW_PX, right - x));
+    const height = Math.ceil(lines.at(-1)!.y - lines[0]!.y + 2 * pitch);
+    const scale = picture.width / options.width();
+    const part = [(x + left) * scale, y * scale, width * scale, height * scale] as const;
+    clean(width, height);
+    pad.drawImage(picture, ...part, 0, 0, width, height);
+    const { samples } = grey();
+    /** How much is written in the rows around a height of the picture, beside where each line is. */
+    const inkAt = (off: number) => {
+      let sum = 0;
+      for (const line of lines) {
+        const [start, end] = [line.left - x, Math.min(width, line.right - x)].map(Math.round);
+        for (const by of [-2, 0, 2]) {
+          const row = Math.round(line.y + off + by - y) * width;
+          let ink = 0;
+          for (let to = row + start! + 1; to < row + end!; to++)
+            ink += Math.abs((samples[to] ?? 0) - (samples[to - 1] ?? 0));
+          sum += ink / Math.max(1, end! - start!);
+        }
+      }
+      return sum / lines.length / 3;
+    };
+    let best = { off: 0, more: 0, ink: 0 };
+    for (let off = known - pitch / 2; off <= known + pitch / 2; off++) {
+      const ink = inkAt(off);
+      // Than in the rows between them, the ones above and those below.
+      const more = ink - (inkAt(off - pitch / 2) + inkAt(off + pitch / 2)) / 2;
+      if (more > best.more) best = { off, more, ink };
+    }
+    return best.more < Math.max(LEAST_INK, best.ink / 2) ? null : best.off;
+  };
+
   /** How far from a height of the page the next gap between its lines is, that way. */
   const toGap = (height: number, down: boolean): number => {
     const range = scroller.ownerDocument.createRange();
@@ -442,6 +549,9 @@ export function createUnder(
   let last: Held | null = null;
   /** What is held is as exact as the pictures say how far they are apart. */
   let isExact = false;
+  /** The words near the edge said nothing the last time, which was with the edge there. */
+  let isMissed = false;
+  let asked = 0;
   let again = 0;
   const topOf = (element: Element) => element.getBoundingClientRect().top + top;
 
@@ -479,10 +589,7 @@ export function createUnder(
       const stays = before !== null && before === held;
       const sure = stays && isExact;
       const known = before === null ? null : before.at - at - topOf(before.element);
-      if (sure && Math.abs(before.at - at - edge) < FAR_PX) {
-        taken = toGap(edge - known!, down);
-        return 0;
-      }
+      const isNear = (line: number) => Math.abs(line - at - edge) < FAR_PX;
       const isGuessed = stays && !isExact;
       /** What the page has where, if it has what is near the edge about `by` further down. */
       const near = (by: number, reach: number): Held | null => {
@@ -508,17 +615,38 @@ export function createUnder(
           .map((off) => together(off, 1))
           .reduce((best, one) => (one.fit > best.fit ? one : best));
         const exactly = off + peak(together(off - 1, 1).fit, fit, together(off + 1, 1).fit);
-        const nearest = words.filter((one) => room(one, off)).slice(0, LEAST_FOUND + 1);
         const isKnown = known !== null && Math.abs(rough - known) <= SAME_PX;
-        const there = nearest.filter(
-          (one) => isKnown || find(one, off - SAME_PX, off + SAME_PX) !== null,
-        );
-        const next = there.find((one) => nearest.indexOf(one) < 2);
-        if (next === undefined || there.length < LEAST_FOUND) return null;
-        const { element, top, low } = next;
+        // Of those that are where they were known to be, some may be in another font: only the others say so.
+        const most = isKnown ? NEAREST : LEAST_FOUND + 1;
+        const nearest = words.filter((one) => room(one, off)).slice(0, most);
+        const there = nearest.filter((one) => find(one, off - SAME_PX, off + SAME_PX) !== null);
+        const next = there.find((one) => isKnown || nearest.indexOf(one) < 2);
+        if (next === undefined || there.length < (isKnown ? LEAST_KNOWN : LEAST_FOUND)) return null;
+        for (const { font } of there) fonts.add(font);
+        const { element, top, low, y } = next;
         // Where the pictures were found to be since may be amiss, a little more each time.
         const isThere = isKnown && (fit < ALIKE || Math.abs(exactly + low - known) < SAME_PX);
-        return { element, at: top + (isThere ? known : exactly + low) + at };
+        return { element, at: top + (isThere ? known : exactly + low) + at, line: y + off + at };
+      };
+      /**
+       * The same for lines in another font, as code often is, one after the other from what was found before:
+       * each may be a little higher here, or lower. As far towards the edge as there are such lines.
+       */
+      const byRows = (before: Held): Held | null => {
+        const known = before.at - at - topOf(before.element);
+        const [here, end] = [before.line - at - known, edge - known];
+        const to = clamp(end, here - FAR_PX, here + FAR_PX);
+        const isOpen = (y: number) => open.some((box) => y >= box.y && y < box.y + box.h);
+        const lines = rowsBetween(here, to)?.filter(
+          ({ y, height }) => isOpen(y + known - height / 2) && isOpen(y + known + height / 2),
+        );
+        if (lines === undefined || lines.length < 2) return null;
+        const some = to > here ? lines.slice(-ROWS) : lines.slice(0, ROWS);
+        const off = rowsOff(some, picture, known);
+        if (off === null) return null;
+        const { element, y } = to > here ? some.at(-1)! : some[0]!;
+        const found = { element, at: topOf(element) + off + at, line: y + off + at };
+        return to === end ? found : (byRows(found) ?? found);
       };
       /** The same by lines from all over the picture: those near its edge may say nothing. */
       const byMany = (by: number, reach: number): Held | null => {
@@ -542,27 +670,41 @@ export function createUnder(
           return place === null ? [] : [{ ...one, place }];
         });
         if (there.length < LEAST_FOUND) return null;
-        const { element, top, low, place } = there.reduce((a, b) =>
+        for (const { font } of there) fonts.add(font);
+        const { element, top, low, y, place } = there.reduce((a, b) =>
           Math.abs(b.y + off - edge) < Math.abs(a.y + off - edge) ? b : a,
         );
-        return { element, at: top + place + low + at };
+        return { element, at: top + place + low + at, line: y + place + at };
       };
+      if (sure && isNear(before.line) && isNear(asked)) {
+        // Lines in another font are followed each time: they may be a little higher here, each of them.
+        if (isMissed) last = held = byRows(before) ?? before;
+        taken = toGap(edge - (held!.at - at - topOf(held!.element)), down);
+        return 0;
+      }
+      asked = at + edge;
       held = null;
       const isTried = performance.now() < again;
-      const reach = sure ? REACH_PX : FIRST_REACH_PX;
+      const reach = sure && !isMissed ? REACH_PX : FIRST_REACH_PX;
       for (const by of guesses(picture, edge, open, known ?? 0))
         if ((held = near(by, reach)) !== null) break;
-      if (!sure && !isTried) held ??= byMany(known ?? 0, FIRST_REACH_PX);
+      isMissed = held === null;
+      if (sure) held ??= byRows(before);
+      if (!isTried) held ??= byMany(known ?? 0, FIRST_REACH_PX);
+      // From there on to the edge, if there are lines in between.
+      if (held && Math.abs(held.line - at - edge) > 2 * LINE_PX) held = byRows(held) ?? held;
       isExact = held !== null || sure;
       // What was found stays there until it is found elsewhere.
       if (stays) held ??= before;
       last = held ?? before;
+      if (held && !isGuessed && Math.abs(held.line - at - edge) > UNSEEN_PX) held = null;
       if (held === null) return null;
       const off = held.at - at - topOf(held.element);
       taken = toGap(edge - off, down);
       if (!isExact) return null;
       const amiss = isGuessed ? known! - off : 0;
       held.at += amiss;
+      held.line += amiss;
       return amiss;
     },
     show(to) {
