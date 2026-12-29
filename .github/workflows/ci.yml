@@ -199,32 +199,44 @@ jobs:
             shard: "2/2"
             run: |
               pnpm run test:ime-middle
+          - name: "typing in forms, layouts"
+            run: |
               pnpm run test:input-races
               pnpm run test:forms
               pnpm run test:composer-layout
           # Work in chat pages like the ones that people use, in page mode and on the picture.
-          - name: "chat pages"
+          - name: "chat page"
             run: |
-              pnpm run test:chat-sim
-          - name: "chat pages, picture"
+              pnpm run test:chat-sim --page chat
+          - name: "coding page"
             run: |
-              pnpm run test:chat-sim --picture
+              pnpm run test:chat-sim --page code
+          - name: "chat page, picture"
+            run: |
+              pnpm run test:chat-sim --picture --page chat
+          - name: "coding page, picture"
+            run: |
+              pnpm run test:chat-sim --picture --page code
           # Nothing in sight moves by itself on a phone, nor by wheel on a computer.
           - name: scrolling
             run: |
               pnpm run test:scroll --rounds 1 --only read,older,above-changes,nobody,drift,pinned,virtual-read,images,images-unanchored,artifact-read,artifact-jump,artifact-font,artifact-panel-picture,rebuild,open,open-middle,open-top,open-page-top,open-late,open-fling,open-read-on,open-offline,open-tab
+          - name: "picture, scrolled"
+            run: |
+              pnpm run test:pixel-ui
+              pnpm run test:picture-scroll
+              pnpm run test:picture-read
+          - name: "picture, touch"
+            run: |
+              pnpm run test:mobile-input
+              pnpm run test:tap-target
+              pnpm run test:picture-rest
+              IME_MIDDLE_PICTURE=1 IME_MIDDLE_ROUNDS=3 IME_MIDDLE_ONLY=none,drop,replace,breaks,press,remount,seen,unseen,button pnpm run test:ime-middle
           # Claude's voice is heard once and does not come back as the microphone.
-          - name: "picture, touch, sound"
+          - name: sound
             run: |
               sudo apt-get update -qq
               sudo apt-get install -y -qq --no-install-recommends ffmpeg
-              pnpm run test:pixel-ui
-              pnpm run test:mobile-input
-              pnpm run test:tap-target
-              pnpm run test:picture-scroll
-              pnpm run test:picture-read
-              pnpm run test:picture-rest
-              IME_MIDDLE_PICTURE=1 IME_MIDDLE_ROUNDS=3 IME_MIDDLE_ONLY=none,drop,replace,breaks,press,remount,seen,unseen,button pnpm run test:ime-middle
               pnpm run test:rtc-media
               pnpm run test:voice-echo
     env:
@@ -279,9 +291,11 @@ jobs:
             run: |
               SMOKE_RTT_MS=300 SMOKE_JITTER_MS=60 SMOKE_STALL_RATE=0.02 COMPOSER_SMOKE_ONLY=Desktop pnpm run test:composer-input
           # An editor whose Enter only breaks the line, as claude.ai's on a phone.
-          - name: "lines that Enter breaks"
+          - name: "lines that Enter breaks, 130 ms"
             run: |
               SMOKE_RTT_MS=130 COMPOSER_SMOKE_ONLY=breaks pnpm run test:composer-input
+          - name: "lines that Enter breaks, 300 ms"
+            run: |
               SMOKE_RTT_MS=300 COMPOSER_SMOKE_ONLY=breaks pnpm run test:composer-input
           - name: "selection, edits in the middle, live tree off"
             run: |
