@@ -450,8 +450,21 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
   // remote attachment input. Its `filepick` (also published over the socket) pairs with them.
   // Like typing, only the driver of a tab it can type in pastes, and only once the session is known.
   const uploadPastedFiles = (tab: TabId | null, files: File[]) => {
-    if (tab !== null && presentation.canInput(tab, "dom")) void uploadFiles(tab, files);
+    if (tab === null) return;
+    const goes = presentation.inputGoes(tab, "dom");
+    if (goes === "now") void uploadFiles(tab, files);
+    // Unlike text, files are not kept until then.
+    if (goes === "later")
+      uploadFailed(tab, files, "网页还没有准备好，没有粘贴上。请稍后再粘贴一次。");
   };
+  const uploadFailed = (tab: TabId, files: File[], error: string) =>
+    dispatch({
+      type: "upload",
+      state: {
+        ...{ tab, phase: "error", loaded: 0, total: 0, error },
+        ...{ multiple: files.length > 1, name: files[0]!.name },
+      },
+    });
   const uploadFiles = async (tab: TabId, files: File[]): Promise<void> => {
     const sid = sessionId;
     if (sid === null || files.length === 0) return;
@@ -482,18 +495,7 @@ export function startMirrorRuntime(options: MirrorRuntimeOptions): MirrorRuntime
     } catch (error) {
       if (disposed || request.signal.aborted) return;
       uploads.clear();
-      dispatch({
-        type: "upload",
-        state: {
-          tab,
-          phase: "error",
-          multiple: files.length > 1,
-          loaded: 0,
-          total: 0,
-          name,
-          error: failureMessage(error, "上传失败，请重试。"),
-        },
-      });
+      uploadFailed(tab, files, failureMessage(error, "上传失败，请重试。"));
     } finally {
       if (uploadRequest === request) uploadRequest = null;
     }
