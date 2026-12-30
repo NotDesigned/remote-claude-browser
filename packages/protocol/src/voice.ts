@@ -68,7 +68,9 @@ export interface VoiceQueue {
  * they arrive in a burst and are played late, in full; the pauses among them are left out until
  * the sound is back at its pace. Later than `maxLagS`, the oldest quarter of that is given up.
  *
- * `leadS` is how far ahead sound starts, to ride out uneven arrival.
+ * `leadS` is how far ahead sound starts, to ride out uneven arrival. Where that was not enough, and the sound
+ * broke off in the middle, it starts further ahead by what was missing, up to a quarter of `maxLagS`; after each
+ * pause a little less again.
  */
 export function createVoiceQueue(leadS: number, maxLagS: number): VoiceQueue {
   interface Frame {
@@ -77,6 +79,9 @@ export function createVoiceQueue(leadS: number, maxLagS: number): VoiceQueue {
   }
   let waiting: (Frame & { sound: VoiceSound; at: number })[] = [];
   let endsAt = 0;
+  let lead = leadS;
+  /** The last frame was sound: what comes after its end is late, and no new sentence. */
+  let isSpeaking = false;
   const append = ({ make, lengthS }: Frame) => {
     const sound = make();
     sound.start(endsAt);
@@ -88,7 +93,8 @@ export function createVoiceQueue(leadS: number, maxLagS: number): VoiceQueue {
     add(now, samples, make) {
       waiting = waiting.filter(({ at }) => at > now);
       const late = endsAt - now;
-      if (late > 2 * leadS && samples.every((sample) => Math.abs(sample) < PAUSE_PEAK)) return;
+      const isPause = samples.every((sample) => Math.abs(sample) < PAUSE_PEAK);
+      if (late > 2 * lead && isPause) return;
       if (late > maxLagS && waiting.length > 0) {
         const stopped = waiting;
         const from = endsAt - maxLagS * 0.75;
@@ -97,7 +103,15 @@ export function createVoiceQueue(leadS: number, maxLagS: number): VoiceQueue {
         for (const { sound } of stopped) sound.stop();
         for (const frame of stopped) if (frame.at >= from) append(frame);
       }
-      if (endsAt <= now) endsAt = now + leadS;
+      if (endsAt <= now) {
+        const missing = now - endsAt;
+        lead =
+          isSpeaking && missing < maxLagS
+            ? Math.max(lead, Math.min(lead + missing, maxLagS / 4))
+            : Math.max(leadS, lead * 0.9);
+        endsAt = now + lead;
+      }
+      isSpeaking = !isPause;
       append({ make, lengthS: samples.length / VOICE_SAMPLE_RATE });
     },
   };

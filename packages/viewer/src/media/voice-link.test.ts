@@ -895,6 +895,20 @@ describe("a microphone that gives nothing", () => {
     d.link.dispose();
   });
 
+  it("cuts nothing that is heard as it is set up anew for giving nothing at all, as a headset does", async () => {
+    const d = device({ safari: false });
+    const sound = encodeVoiceSamples(new Float32Array(24_000).fill(0.5));
+    let at = 0;
+    d.link.setMic("t1", true);
+    await d.pass(4_000, () => {
+      if (at % 10 === 0) d.link.play(sound);
+      at += 1;
+      d.context().currentTime += 0.1;
+    });
+    expect(d.contexts).toHaveLength(1);
+    d.link.dispose();
+  });
+
   it("is set up anew where a context does not take it", async () => {
     const d = device({ safari: false });
     const made = d.env.createContext;

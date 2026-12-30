@@ -135,6 +135,23 @@ export function heardOrder(recording: Float32Array, count: number): number[] {
   return copies.flatMap(({ id, level }) => (level > 1.35 ? [id, id] : [id]));
 }
 
+/**
+ * How long the sound stands still in the middle, in ms: each time that a mark comes later after the one before it
+ * than it was made (`everyS`), by more than a buffer's edge. Whole and in order it can still be in pieces.
+ */
+export function breaksIn(recording: Float32Array, count: number, everyS: number): number[] {
+  const first = new Map<number, number>();
+  for (const { id, at } of hear(recording, count)) if (!first.has(id)) first.set(id, at);
+  const breaks: number[] = [];
+  for (let id = 1; id < count; id++) {
+    const [before, at] = [first.get(id - 1), first.get(id)];
+    if (before === undefined || at === undefined) continue;
+    const late = at - before - everyS;
+    if (late > 0.03) breaks.push(Math.round(late * 1_000));
+  }
+  return breaks;
+}
+
 /** A WAV file of the samples, as an address an element can play. */
 export function soundFile(samples: Float32Array): string {
   const file = new DataView(new ArrayBuffer(44 + samples.length * 2));
