@@ -76,7 +76,10 @@ export type VoiceUp = Extract<Up, { t: "mic-pcm" | "mic-state" }>;
 /** What comes into `node`, in pieces: each once and in its order, however late this page has time for it. */
 export interface Recorder {
   node: AudioNode;
-  onPiece: ((samples: Float32Array) => void) | null;
+  /** `at`: when it was recorded, on the context's clock, as it may be read much later. */
+  onPiece: ((samples: Float32Array, at: number) => void) | null;
+  /** Nothing more is recorded with it. */
+  end(): void;
 }
 
 export interface MicrophoneOptions {
@@ -88,8 +91,8 @@ export interface MicrophoneOptions {
   recorder(within: AudioContext): Promise<Recorder>;
   /** How the page's sound is played, for the report. */
   route(): string;
-  /** What it hears now is likely the page's own sound. */
-  isHeld(): boolean;
+  /** What it heard then, on the clock of its context, is likely the page's own sound. */
+  isHeld(at: number): boolean;
   /** The device is about to record, or no longer does. */
   recording(on: boolean): void;
   /** Nobody looks at the page: a computer's goes on in the background, a phone's may stand still. */
@@ -172,21 +175,21 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
     const within = (context = options.context(isFresh));
     const source = within.createMediaStreamSource(given);
     const downsample = createDownsampler(within.sampleRate, VOICE_SAMPLE_RATE);
-    const onPiece = (piece: Float32Array) => {
+    const onPiece = (piece: Float32Array, at: number) => {
       const samples = downsample(piece);
       if (wanted === null || samples.length === 0) return;
       const peak = samples.reduce((most, sample) => Math.max(most, Math.abs(sample)), 0);
       came = { frames: came.frames + 1, peak: Math.max(came.peak, peak) };
       wanted.frames += 1;
       wanted.peak = Math.max(wanted.peak, peak);
-      if (options.isHeld()) wanted.held += 1;
+      if (options.isHeld(at)) wanted.held += 1;
       else options.send({ t: "mic-pcm", tab: wanted.tab, pcm: encodeVoiceSamples(samples) });
     };
     let recorder: Recorder | null = null;
     let isPlugged = true;
     options.recorder(within).then(
       (made) => {
-        if (!isPlugged) return;
+        if (!isPlugged) return made.end();
         recorder = made;
         made.onPiece = onPiece;
         source.connect(made.node);
@@ -201,6 +204,7 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
       if (recorder !== null) {
         recorder.onPiece = null;
         recorder.node.disconnect();
+        recorder.end();
       }
       source.disconnect();
     };

@@ -44,7 +44,8 @@ class FakeStream {
 
 class FakeRecorder extends FakeNode {
   readonly node = this;
-  onPiece: ((samples: Float32Array) => void) | null = null;
+  onPiece: ((samples: Float32Array, at: number) => void) | null = null;
+  end() {}
 }
 
 class FakeContext {
@@ -216,8 +217,8 @@ async function connectLoopback(): Promise<FakeTrack> {
   return received;
 }
 
-function micFrames(context: FakeContext, value: number) {
-  context.recorder!.onPiece?.(new Float32Array(2048).fill(value));
+function micFrames(context: FakeContext, value: number, at = context.currentTime) {
+  context.recorder!.onPiece?.(new Float32Array(2048).fill(value), at);
 }
 
 describe("voice link echo path", () => {
@@ -332,6 +333,9 @@ describe("voice link echo path", () => {
     micFrames(context, 0.1);
     expect(sent.filter((message) => message.t === "mic-pcm")).toHaveLength(0);
     context.currentTime = 2;
+    // Recorded while it played, and read only now, as the page was busy.
+    micFrames(context, 0.1, 0.9);
+    expect(sent.filter((message) => message.t === "mic-pcm")).toHaveLength(0);
     micFrames(context, 0.1);
     expect(sent.filter((message) => message.t === "mic-pcm")).toHaveLength(1);
     link.dispose();

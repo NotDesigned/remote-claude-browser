@@ -69,7 +69,7 @@ type AudioSession = { type: string; state?: string } & Partial<
 
 /** For each context, once its script is there: that is loaded as the context is made, before anybody speaks. */
 const recorderScripts = new WeakMap<AudioContext, Promise<void>>();
-const loadRecorder = (context: AudioContext): Promise<void> => {
+const loadRecorder = async (context: AudioContext): Promise<void> => {
   const known = recorderScripts.get(context);
   if (known !== undefined) return known;
   const loading = context.audioWorklet.addModule(recorderScript);
@@ -86,8 +86,9 @@ async function createRecorder(context: AudioContext): Promise<Recorder> {
     channelCount: 1,
     channelCountMode: "explicit",
   });
-  const recorder: Recorder = { node, onPiece: null };
-  node.port.onmessage = ({ data }: MessageEvent<Float32Array>) => recorder.onPiece?.(data);
+  const recorder: Recorder = { node, onPiece: null, end: () => node.port.postMessage(null) };
+  node.port.onmessage = ({ data }: MessageEvent<{ samples: Float32Array; at: number }>) =>
+    recorder.onPiece?.(data.samples, data.at);
   return recorder;
 }
 
@@ -299,12 +300,12 @@ export function createVoiceLink(
 
   const isPlaying = () => context !== null && context.currentTime < queue.endsAt();
   /** Only direct playback, which the echo canceller may not know about, holds the microphone. */
-  const holdMic = (): boolean =>
+  const holdMic = (at: number): boolean =>
     routeNow !== "webrtc" &&
     context !== null &&
     // Nothing was played in one that is new, with its clock near 0.
     queue.endsAt() > 0 &&
-    context.currentTime < queue.endsAt() + HALF_DUPLEX_TAIL_S;
+    at < queue.endsAt() + HALF_DUPLEX_TAIL_S;
 
   const setSession = (type: string | null) => {
     const session = env.audioSession;

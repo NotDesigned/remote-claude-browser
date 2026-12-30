@@ -9,11 +9,19 @@ const PIECE_SAMPLES = 2048;
 declare class AudioWorkletProcessor {
   readonly port: MessagePort;
 }
+declare const currentTime: number;
 declare function registerProcessor(name: string, processor: typeof AudioWorkletProcessor): void;
 
 class Recorder extends AudioWorkletProcessor {
   private piece = new Float32Array(PIECE_SAMPLES);
   private filled = 0;
+  private isOver = false;
+
+  constructor() {
+    super();
+    // Told once, as it is no longer listened to: one that goes on asks for time as long as its context lives.
+    this.port.onmessage = () => (this.isOver = true);
+  }
 
   process([input]: Float32Array[][]): boolean {
     // Without a channel nothing is connected, or it has stopped.
@@ -24,11 +32,11 @@ class Recorder extends AudioWorkletProcessor {
       this.filled += part.length;
       samples = samples.subarray(part.length);
       if (this.filled < PIECE_SAMPLES) break;
-      this.port.postMessage(this.piece, [this.piece.buffer]);
+      this.port.postMessage({ samples: this.piece, at: currentTime }, [this.piece.buffer]);
       this.piece = new Float32Array(PIECE_SAMPLES);
       this.filled = 0;
     }
-    return true;
+    return !this.isOver;
   }
 }
 
