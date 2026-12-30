@@ -1022,7 +1022,7 @@ const replayBox = (page: Page) =>
  * start by hand, the box stays there on both until the next key, which brings the caret back.
  */
 async function paste(mirror: Mirror): Promise<void> {
-  const { label, softKeyboard, page, remote, type } = mirror;
+  const { label, softKeyboard, page, remote, type, sentInput } = mirror;
   await remote.evaluate("composerView.setProps({ handleScrollToSelection: () => true })");
   await remote.evaluate(() => ((window as any).scrollLog = []));
   const pasted = Array.from({ length: 60 }, (_, index) => `pasted line ${index + 1}`).join("\n");
@@ -1085,6 +1085,9 @@ async function paste(mirror: Mirror): Promise<void> {
     } while (Date.now() < until);
   };
   await atEnd("after pasting", 3_000);
+  // On the way there it went nowhere else: some lines up, where Chrome leaves it here at first.
+  const walked = sentInput.filter((message) => message.t === "key" && message.key === "ArrowLeft");
+  assert.equal(walked.length, 0, `${label} paste: the page's caret was taken back into the text`);
   let expected = pasted;
   for (const word of [" and", " more", " typed"]) {
     await type(word);
