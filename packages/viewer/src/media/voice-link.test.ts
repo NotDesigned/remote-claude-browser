@@ -145,6 +145,7 @@ class FakePeer {
   };
   close() {
     this.closed = true;
+    this.iceConnectionState = "closed";
   }
   ice(state: string) {
     this.iceConnectionState = state;
@@ -401,6 +402,36 @@ describe("voice link echo path", () => {
       route: "direct",
       loopback: { ice: "failed", sender: 1, receiver: 1 },
     });
+    link.dispose();
+  });
+
+  it("says of the attempt that goes on, not of one before it, and gives up each that hangs", async () => {
+    const h = harness();
+    const link = createVoiceLink(undefined, h.env);
+    const sent: { t: string; report?: MicReport }[] = [];
+    link.setSender((message) => sent.push(message));
+    const pass = (ms: number) => {
+      for (let at = 0; at < ms; at += 500) {
+        h.context().currentTime += 0.5;
+        vi.advanceTimersByTime(500);
+      }
+    };
+    link.play(tone(480));
+    await flush();
+    pass(5_000);
+    expect([link.route(), FakePeer.all.length]).toEqual(["direct", 2]);
+
+    link.setMic("t1", true);
+    await vi.waitFor(() => expect(FakePeer.all).toHaveLength(4));
+    await flush();
+    FakePeer.all.at(-1)!.ice("checking");
+    link.setMic("t1", false);
+    const { report } = sent.at(-1)!;
+    expect(report!.loopback).toEqual({ ice: "checking", sender: 1, receiver: 1 });
+
+    pass(5_000);
+    link.setMic("t1", true);
+    await vi.waitFor(() => expect(FakePeer.all).toHaveLength(6));
     link.dispose();
   });
 
@@ -893,6 +924,7 @@ describe("a microphone that gives nothing", () => {
     expect(last.report).toEqual({
       ...{ isOn: false, seconds: 1, frames: 5, held: 0, level: "loud", renewed: 0 },
       ...{ context: "running", rate: 24_000, route: "pending" },
+      loopback: { ice: "new", sender: 1, receiver: 1 },
     });
     expect(last.pcm).toBe(encodeVoiceSamples(new Float32Array(240)));
     d.link.dispose();

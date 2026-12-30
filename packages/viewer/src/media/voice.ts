@@ -145,6 +145,9 @@ function startLoopback(
   let connected = false;
   const candidates = { sender: 0, receiver: 0 };
   const isUp = () => /^(connected|completed)$/.test(receiver.iceConnectionState);
+  /** As it stood when it was given up: closed, it would say no more than that. */
+  let last: LoopbackState | null = null;
+  const state = () => last ?? { ice: receiver.iceConnectionState, ...candidates };
   const settle = () => {
     if (closed || ready || received === null || !connected) return;
     ready = true;
@@ -153,6 +156,7 @@ function startLoopback(
   /** Before or after it is ready: the sound must not stay on a path that no longer carries it. */
   const fail = () => {
     if (closed) return;
+    last = state();
     closed = true;
     sender.close();
     receiver.close();
@@ -208,8 +212,9 @@ function startLoopback(
   })().catch(fail);
   return {
     isUp,
-    state: () => ({ ice: receiver.iceConnectionState, ...candidates }),
+    state,
     close() {
+      last = state();
       closed = true;
       sender.close();
       receiver.close();
@@ -272,7 +277,7 @@ export function createVoiceLink(
   };
 
   const goDirect = () => {
-    loopbackEnded = loopback?.state() ?? loopbackEnded;
+    loopbackEnded = loopback?.state() ?? loopbackEnded ?? { ice: "none", sender: 0, receiver: 0 };
     closeLoopback();
     if (context === null) return;
     routeNow = "direct";
@@ -313,7 +318,8 @@ export function createVoiceLink(
       goDirect();
       return;
     }
-    if (routeNow === "pending") loopbackTimer = setTimeout(goDirect, LOOPBACK_TIMEOUT_MS);
+    // Also with the sound direct already: one that hangs may never fail, and would be the last one tried.
+    loopbackTimer = setTimeout(goDirect, LOOPBACK_TIMEOUT_MS);
   };
 
   /**
@@ -384,7 +390,7 @@ export function createVoiceLink(
       return within;
     },
     route: () => routeNow,
-    loopback: () => (routeNow === "webrtc" ? undefined : loopbackEnded),
+    loopback: () => (routeNow === "webrtc" ? undefined : (loopback?.state() ?? loopbackEnded)),
     isHeld: holdMic,
     recorder: env.createRecorder,
     // Safari: a voice call's session, whose processing cancels what this device plays.
