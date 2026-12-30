@@ -5,7 +5,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  # Nightly: also runs the host-network variants, which pull requests skip.
+  # Nightly: also runs the host-network variants, which pull requests skip, and the browser tests at
+  # production's pace (scripts/as-slow-as-production.sh).
   schedule:
     - cron: "17 19 * * *"
 
@@ -126,7 +127,10 @@ jobs:
     needs: duplicate
     if: ${{ !cancelled() && needs.duplicate.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 30 }}
+    defaults:
+      run:
+        shell: ${{ github.event_name == 'schedule' && 'bash scripts/as-slow-as-production.sh {0}' || 'bash' }}
     env:
       CHROME_PATH: /usr/bin/google-chrome
     steps:
@@ -166,7 +170,10 @@ jobs:
     needs: duplicate
     if: ${{ !cancelled() && needs.duplicate.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: ${{ github.event_name == 'schedule' && 40 || 15 }}
+    defaults:
+      run:
+        shell: ${{ github.event_name == 'schedule' && 'bash scripts/as-slow-as-production.sh {0}' || 'bash' }}
     strategy:
       fail-fast: false
       matrix:
@@ -251,6 +258,7 @@ jobs:
             run: |
               pnpm run test:rtc-media
               pnpm run test:voice-echo
+              pnpm run test:voice-whole
               # The same in the engine of the iPhone's browser.
               pnpm exec playwright install --with-deps webkit
               VOICE_SMOKE_BROWSER=webkit VOICE_SMOKE_ONLY=viewer pnpm run test:voice-echo
@@ -276,7 +284,10 @@ jobs:
     needs: duplicate
     if: ${{ !cancelled() && needs.duplicate.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 30 }}
+    defaults:
+      run:
+        shell: ${{ github.event_name == 'schedule' && 'bash scripts/as-slow-as-production.sh {0}' || 'bash' }}
     strategy:
       fail-fast: false
       matrix:

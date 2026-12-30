@@ -44,6 +44,20 @@ import * as Marks from "./lib/voice-marks.mts";
 const require = createRequire(resolve("packages/agent/package.json"));
 const esbuild = require("esbuild") as typeof import("esbuild");
 
+/** What Vite makes of `?worker&url`: the script by itself, at an address, where the server below has it. */
+const worklet = { script: "" };
+const workletAsAddress: import("esbuild").Plugin = {
+  name: "worklet",
+  setup(build) {
+    build.onLoad({ filter: /\.worklet\.ts$/ }, async ({ path, suffix }) => {
+      if (suffix !== "?worker&url") return null;
+      const { outputFiles } = await esbuild.build({ entryPoints: [path], write: false });
+      worklet.script = outputFiles[0]!.text;
+      return { contents: `export default "/recorder.js"`, loader: "js" };
+    });
+  },
+};
+
 async function bundle(entry: string, name: string): Promise<string> {
   const result = await esbuild.build({
     stdin: {
@@ -56,6 +70,7 @@ async function bundle(entry: string, name: string): Promise<string> {
     globalName: name,
     write: false,
     target: "es2020",
+    plugins: [workletAsAddress],
   });
   return result.outputFiles[0]!.text;
 }
@@ -68,6 +83,10 @@ const scripts = {
 
 const server = createServer((request, response) => {
   const name = request.url?.slice(1) ?? "";
+  if (name === "recorder.js") {
+    response.writeHead(200, { "content-type": "text/javascript" }).end(worklet.script);
+    return;
+  }
   if (name === "agent.js" || name === "viewer.js" || name === "marks.js") {
     response.writeHead(200, { "content-type": "text/javascript" });
     response.end(scripts[name.slice(0, -3) as keyof typeof scripts]);
@@ -89,6 +108,14 @@ async function load(page: Page, ...names: string[]) {
   // tsx keeps function names with a helper the page does not have.
   await page.evaluate("globalThis.__name = (fn) => fn");
   for (const name of names) await page.addScriptTag({ url: `${origin}/${name}` });
+  // As the workbench does (viewer/src/main.tsx): from here on no script is loaded but the recorder's.
+  if (names.includes("viewer.js"))
+    await page.evaluate(() => {
+      const policy = document.createElement("meta");
+      policy.httpEquiv = "Content-Security-Policy";
+      policy.content = `script-src ${(window as any).ViewerVoice.RECORDER_ADDRESS}`;
+      document.head.append(policy);
+    });
 }
 
 /** The device's answer is a tone of 440 Hz, made in the page, a moment after it is asked. */
@@ -124,10 +151,16 @@ const heardIn = (frames: readonly string[], count: number) => {
 };
 
 /**
- * Each mark is heard this many times and in its order. A few may be missing: on a busy machine the
- * recorder, or a path that is being replaced, skips a moment. None may be heard more often.
+ * Each mark is heard this many times and in its order. `missing`: so many may be lost, as a path that is being
+ * replaced skips a moment, and this test's own recorder one on a busy machine. None may be heard more often.
  */
-function assertHeard(what: string, heard: readonly number[], times: number, count: number) {
+function assertHeard(
+  what: string,
+  heard: readonly number[],
+  times: number,
+  count: number,
+  missing = 0,
+) {
   const shown = `${what}: ${heard.join(" ") || "silence"}`;
   assert.ok(
     heard.every((id, index) => index === 0 || id >= heard[index - 1]!),
@@ -135,7 +168,6 @@ function assertHeard(what: string, heard: readonly number[], times: number, coun
   );
   for (let id = 0; id < count; id++)
     assert.ok(heard.filter((one) => one === id).length <= times, `at most ${times}×, ${shown}`);
-  const missing = Math.ceil(count / 20);
   assert.ok(new Set(heard).size >= (times === 0 ? 0 : count - missing), `whole, ${shown}`);
   if (times > 1) assert.ok(heard.length > count, `${times}×, ${shown}`);
 }
@@ -317,6 +349,96 @@ async function pageSounds(browser: Browser) {
   );
 }
 
+/**
+ * 3 s of sound while the page has no time for it for 300 ms at once, again and again. Hardly a pause between the
+ * marks, or a piece that is lost could be one that nobody misses.
+ */
+const BUSY = { marks: 60, everyS: 0.05, forMs: 300 };
+
+/** What a busy page plays is sent whole and once, as the browser plays it whatever the page does. */
+async function busyPage(browser: Browser) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await load(page, "agent.js", "marks.js");
+  const frames = await page.evaluate(async ({ marks: count, everyS, forMs }) => {
+    const { marks } = Marks;
+    const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+    const sent: string[] = [];
+    const onlyThis = (start: any) => start(document, false);
+    (window as any).AgentVoice.installVoiceBridge(window, onlyThis, ({ audio }: any) => {
+      if (audio) sent.push(audio);
+    });
+    const on = new AudioContext();
+    const source = on.createBufferSource();
+    const sound = marks(count, everyS);
+    source.buffer = on.createBuffer(1, sound.length, 24_000);
+    source.buffer.copyToChannel(sound, 0);
+    source.connect(on.destination);
+    source.start(on.currentTime + 0.3);
+    for (const end = performance.now() + count * everyS * 1_000 + 300; performance.now() < end;) {
+      for (const until = performance.now() + forMs; performance.now() < until;);
+      await sleep(20);
+    }
+    await sleep(700);
+    return sent;
+  }, BUSY);
+  await context.close();
+  const heard = heardIn(frames, BUSY.marks);
+  console.log(`page, busy for ${BUSY.forMs} ms at once: ${heard.join(" ")}`);
+  assert.deepEqual(
+    heard,
+    Array.from({ length: BUSY.marks }, (_, id) => id),
+  );
+}
+
+/** What the person says while the workbench is busy, as a phone is with a picture, leaves it whole and once. */
+async function busyDevice(browser: Browser) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await load(page, "viewer.js", "marks.js");
+  const frames = await page.evaluate(async ({ marks: count, everyS, forMs }) => {
+    const { marks } = Marks;
+    const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+    const on = new AudioContext();
+    void on.resume();
+    const microphone = on.createMediaStreamDestination();
+    MediaDevices.prototype.getUserMedia = async () => microphone.stream.clone();
+    const sent: string[] = [];
+    let isOn = false;
+    const link = (window as any).ViewerVoice.createVoiceLink();
+    link.setSender(({ t, pcm }: any) => {
+      isOn ||= t === "mic-state";
+      if (t === "mic-pcm" && pcm) sent.push(pcm);
+    });
+    link.unlock();
+    link.setMic("t1", true);
+    for (const until = performance.now() + 5_000; performance.now() < until;) {
+      if (isOn && sent.length > 2) break;
+      await sleep(20);
+    }
+    const source = on.createBufferSource();
+    const sound = marks(count, everyS);
+    source.buffer = on.createBuffer(1, sound.length, 24_000);
+    source.buffer.copyToChannel(sound, 0);
+    source.connect(microphone);
+    source.start(on.currentTime + 0.3);
+    for (const end = performance.now() + count * everyS * 1_000 + 300; performance.now() < end;) {
+      for (const until = performance.now() + forMs; performance.now() < until;);
+      await sleep(20);
+    }
+    await sleep(700);
+    link.dispose();
+    return sent;
+  }, BUSY);
+  await context.close();
+  const heard = heardIn(frames, BUSY.marks);
+  console.log(`microphone, busy for ${BUSY.forMs} ms at once: ${heard.join(" ")}`);
+  assert.deepEqual(
+    heard,
+    Array.from({ length: BUSY.marks }, (_, id) => id),
+  );
+}
+
 /** 3 s of sound: a stall holds back 1.5 s of its frames, which then arrive at once. */
 const STALL = { marks: 30, everyS: 0.1, fromFrame: 10, frames: 18 };
 
@@ -349,7 +471,7 @@ async function lateMicrophone(browser: Browser) {
   await context.close();
   const heard = heardIn([recording], STALL.marks);
   console.log("microphone after a stall:", heard.join(" "));
-  assertHeard("microphone", heard, 1, STALL.marks);
+  assertHeard("microphone", heard, 1, STALL.marks, 2);
 }
 
 /** What the viewer plays, on either path, after a stall and while the path changes. */
@@ -409,7 +531,7 @@ async function viewerSounds(browser: Browser, engine: string) {
     const heard = heardIn([result.recording], STALL.marks * 2);
     console.log(`sound (${engine}, ${route}), a stall and a reconnect: ${heard.join(" ")}`);
     assert.equal(result.reached, route);
-    assertHeard(`sound, ${route}`, heard, 1, STALL.marks * 2);
+    assertHeard(`sound, ${route}`, heard, 1, STALL.marks * 2, 3);
   }
 }
 
@@ -780,6 +902,7 @@ try {
           });
     try {
       await serverSide(chrome);
+      await busyPage(chrome);
       await pageSounds(chrome);
       await lateMicrophone(chrome);
     } finally {
@@ -792,6 +915,7 @@ try {
         ? await webkit.launch()
         : await chromium.launch({ executablePath: process.env.CHROME_PATH, args });
     try {
+      await busyDevice(viewer);
       await comesBack(viewer, engine);
       await viewerSide(viewer, engine);
       await viewerSounds(viewer, engine);
