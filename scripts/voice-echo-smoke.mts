@@ -317,6 +317,45 @@ async function pageSounds(browser: Browser) {
   );
 }
 
+/** 3 s of sound while the page has no time for it for 300 ms at once, again and again. */
+const BUSY = { marks: 30, everyS: 0.1, forMs: 300 };
+
+/** What a busy page plays is sent whole and once, as the browser plays it whatever the page does. */
+async function busyPage(browser: Browser) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await load(page, "agent.js", "marks.js");
+  const frames = await page.evaluate(async ({ marks: count, everyS, forMs }) => {
+    const { marks } = Marks;
+    const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+    const sent: string[] = [];
+    const onlyThis = (start: any) => start(document, false);
+    (window as any).AgentVoice.installVoiceBridge(window, onlyThis, ({ audio }: any) => {
+      if (audio) sent.push(audio);
+    });
+    const on = new AudioContext();
+    const source = on.createBufferSource();
+    const sound = marks(count, everyS);
+    source.buffer = on.createBuffer(1, sound.length, 24_000);
+    source.buffer.copyToChannel(sound, 0);
+    source.connect(on.destination);
+    source.start(on.currentTime + 0.3);
+    for (const end = performance.now() + count * everyS * 1_000 + 300; performance.now() < end;) {
+      for (const until = performance.now() + forMs; performance.now() < until;);
+      await sleep(20);
+    }
+    await sleep(700);
+    return sent;
+  }, BUSY);
+  await context.close();
+  const heard = heardIn(frames, BUSY.marks);
+  console.log(`page, busy for ${BUSY.forMs} ms at once: ${heard.join(" ")}`);
+  assert.deepEqual(
+    heard,
+    Array.from({ length: BUSY.marks }, (_, id) => id),
+  );
+}
+
 /** 3 s of sound: a stall holds back 1.5 s of its frames, which then arrive at once. */
 const STALL = { marks: 30, everyS: 0.1, fromFrame: 10, frames: 18 };
 
@@ -780,6 +819,7 @@ try {
           });
     try {
       await serverSide(chrome);
+      await busyPage(chrome);
       await pageSounds(chrome);
       await lateMicrophone(chrome);
     } finally {

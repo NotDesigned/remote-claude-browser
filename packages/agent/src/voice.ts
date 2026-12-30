@@ -29,6 +29,8 @@ import { replaceAccessor, replaceMethod, type NativeMask } from "./native-mask";
 
 /** About 85 ms at the voice rate: a low enough message rate for the binding. */
 const FRAME_SAMPLES = 2048;
+/** So many pieces of the sound, 10 ms each, wait for a page that is busy; a longer moment loses the oldest. */
+const MOST_WAITING = 500;
 const SILENT_PEAK = 0.0005;
 /** Keeps sending this many silent frames, so the end of a sound is not cut off. */
 const SILENT_FRAMES_KEPT = 4;
@@ -49,6 +51,11 @@ export type VoiceOut =
       from?: string;
     }
   | { mic: boolean };
+
+/** What this uses of Chromium's MediaStreamTrackProcessor, which TypeScript's DOM does not have. */
+type TrackReader = new (options: { track: MediaStreamTrack; maxBufferSize: number }) => {
+  readable: ReadableStream<AudioData>;
+};
 
 /** One way sound reaches the mixer. */
 interface Tap {
@@ -83,6 +90,8 @@ export function installVoiceBridge(
     destination?: AudioNode,
   ) => void;
   const NativeElementSource = target.MediaElementAudioSourceNode;
+  const NativeTrackReader = (target as unknown as { MediaStreamTrackProcessor: TrackReader })
+    .MediaStreamTrackProcessor;
   const nativeDispatchEvent = target.EventTarget.prototype.dispatchEvent;
   const NativeEvent = target.Event;
   const connectNode = (node: AudioNode, destination: AudioNode): void => {
@@ -92,7 +101,6 @@ export function installVoiceBridge(
   let hub: AudioContext | null = null;
   let mixer: GainNode;
   let micOut: MediaStreamAudioDestinationNode;
-  let frameNode: ScriptProcessorNode;
   let silentFrames = SILENT_FRAMES_KEPT;
   /** The taps that are not at zero. */
   const openTaps = new Set<Tap>();
@@ -112,28 +120,54 @@ export function installVoiceBridge(
     return heard.sort().join("+");
   };
 
+  const sendFrame = (samples: Float32Array): void => {
+    silentFrames = peakOf(samples) < SILENT_PEAK ? silentFrames + 1 : 0;
+    if (silentFrames > SILENT_FRAMES_KEPT) return;
+    const audio = encodeVoiceSamples(samples);
+    const from = heardFrom();
+    if (from === "" || setHas(reportedSources, from)) return send({ audio });
+    setAdd(reportedSources, from);
+    send({ audio, from });
+  };
+  /**
+   * All that is heard, once and in its order, however late this page has time for it. A ScriptProcessor has two
+   * buffers that are written over meanwhile: a busy page then missed one and sent the next twice, every third in
+   * a conversation on the real page. A worklet would need a script that Claude's page may not allow.
+   */
+  const sendAll = async (track: MediaStreamTrack): Promise<void> => {
+    const reader = new NativeTrackReader({
+      track,
+      maxBufferSize: MOST_WAITING,
+    }).readable.getReader();
+    const frame = new Float32Array(FRAME_SAMPLES);
+    let filled = 0;
+    for (;;) {
+      const { done, value: piece } = await reader.read();
+      if (done) return;
+      let samples = new Float32Array(piece.numberOfFrames);
+      piece.copyTo(samples, { planeIndex: 0, format: "f32-planar" });
+      piece.close();
+      while (samples.length > 0) {
+        const part = samples.subarray(0, FRAME_SAMPLES - filled);
+        frame.set(part, filled);
+        filled += part.length;
+        samples = samples.subarray(part.length);
+        if (filled < FRAME_SAMPLES) continue;
+        filled = 0;
+        sendFrame(frame);
+      }
+    }
+  };
+
   const getHub = (): AudioContext => {
     if (hub !== null) return hub;
     hub = new NativeAudioContext({ sampleRate: VOICE_SAMPLE_RATE, latencyHint: "interactive" });
     mixer = hub.createGain();
     micOut = hub.createMediaStreamDestination();
-    // Claude's page may not allow a worklet's script, and this needs nothing loaded.
-    frameNode = hub.createScriptProcessor(FRAME_SAMPLES, 1, 1);
-    const sink = hub.createGain();
-    sink.gain.value = 0;
-    connectNode(mixer, frameNode);
-    connectNode(frameNode, sink);
-    connectNode(sink, hub.destination);
-    frameNode.onaudioprocess = (event) => {
-      const samples = event.inputBuffer.getChannelData(0);
-      silentFrames = peakOf(samples) < SILENT_PEAK ? silentFrames + 1 : 0;
-      if (silentFrames > SILENT_FRAMES_KEPT) return;
-      const audio = encodeVoiceSamples(samples);
-      const from = heardFrom();
-      if (from === "" || setHas(reportedSources, from)) return send({ audio });
-      setAdd(reportedSources, from);
-      send({ audio, from });
-    };
+    const heard = hub.createMediaStreamDestination();
+    heard.channelCount = 1;
+    connectNode(mixer, heard);
+    void sendAll(heard.stream.getAudioTracks()[0]!);
     void hub.resume();
     return hub;
   };
