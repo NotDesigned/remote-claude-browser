@@ -147,6 +147,8 @@ export async function openSim(
     /** The value of an expression in the page. */
     remote,
     visit,
+    /** What this does brings the page anew. */
+    load,
     /** By the button for it. */
     reload: () =>
       load(() => viewer.page.getByLabel("Reload", { exact: true }).dispatchEvent("click")),

@@ -113,6 +113,8 @@ export interface InputRelayDeps {
     message: Extract<Up, { t: "ptr" }>,
     point: { x: number; y: number },
   ): Promise<boolean>;
+  /** Resolves once Chromium puts a point of the tab's view where the page has it (ScreencastController.zoomed). */
+  zoomed?(tabId: string): Promise<void>;
   /** Current negotiated CSS-pixel viewport, used to clamp live rect coordinates. */
   viewportFor(tabId: string): { w: number; h: number } | undefined;
   /** `reason` is short Chinese text for the person, never anything from the page. */
@@ -694,6 +696,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
   ): Promise<boolean> {
     // A finger has no hover; the viewer's pre-press move only positions a mouse.
     if (msg.pointerType === "touch" && msg.kind === "move" && msg.buttons === 0) return true;
+    await deps.zoomed?.(msg.tab);
     const point = await resolvePoint(state, msg);
     if (point === null || !valid()) return false;
     const { x, y } = point;
