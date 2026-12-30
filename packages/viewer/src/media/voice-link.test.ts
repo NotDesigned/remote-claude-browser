@@ -42,9 +42,10 @@ class FakeStream {
   }
 }
 
-class FakeProcessor extends FakeNode {
-  onaudioprocess: ((event: { inputBuffer: { getChannelData(): Float32Array } }) => void) | null =
-    null;
+class FakeRecorder extends FakeNode {
+  readonly node = this;
+  onPiece: ((samples: Float32Array, at: number) => void) | null = null;
+  end() {}
 }
 
 class FakeContext {
@@ -53,7 +54,7 @@ class FakeContext {
   sampleRate = 24_000;
   readonly destination = new FakeNode(this, "speaker");
   readonly nodes: FakeNode[] = [];
-  processor: FakeProcessor | null = null;
+  recorder: FakeRecorder | null = null;
   outbound: (FakeNode & { stream: FakeStream }) | null = null;
   private add<T extends FakeNode>(node: T): T {
     this.nodes.push(node);
@@ -72,9 +73,9 @@ class FakeContext {
   createMediaStreamSource() {
     return this.add(new FakeNode(this, "mic"));
   }
-  createScriptProcessor() {
-    this.processor = this.add(new FakeProcessor(this, "processor"));
-    return this.processor;
+  makeRecorder() {
+    this.recorder = this.add(new FakeRecorder(this, "recorder"));
+    return this.recorder;
   }
   createBuffer(_channels: number, length: number, rate: number) {
     return { duration: length / rate, copyToChannel() {} };
@@ -193,6 +194,7 @@ function harness(options: { webrtc?: boolean; safari?: boolean } = {}): Harness 
     },
     createPeer: options.webrtc === false ? null : () => new FakePeer(),
     createStream: (tracks: FakeTrack[]) => new FakeStream(tracks),
+    createRecorder: async (context: FakeContext) => context.makeRecorder(),
     document,
     audioSession: options.safari === false ? undefined : session,
   } as unknown as VoiceEnv;
@@ -215,10 +217,8 @@ async function connectLoopback(): Promise<FakeTrack> {
   return received;
 }
 
-function micFrames(context: FakeContext, value: number) {
-  context.processor!.onaudioprocess?.({
-    inputBuffer: { getChannelData: () => new Float32Array(2048).fill(value) },
-  });
+function micFrames(context: FakeContext, value: number, at = context.currentTime) {
+  context.recorder!.onPiece?.(new Float32Array(2048).fill(value), at);
 }
 
 describe("voice link echo path", () => {
@@ -296,7 +296,7 @@ describe("voice link echo path", () => {
     // Opening the microphone makes the WebRTC path ready before Claude speaks.
     await connectLoopback();
     const context = h.context();
-    expect(context.processor!.context).toBe(context);
+    expect(context.recorder!.context).toBe(context);
     link.play(tone(24_000));
     micFrames(context, 0.1);
     // Barge-in keeps working: the echo canceller knows this sound, so the person can talk over it.
@@ -333,6 +333,9 @@ describe("voice link echo path", () => {
     micFrames(context, 0.1);
     expect(sent.filter((message) => message.t === "mic-pcm")).toHaveLength(0);
     context.currentTime = 2;
+    // Recorded while it played, and read only now, as the page was busy.
+    micFrames(context, 0.1, 0.9);
+    expect(sent.filter((message) => message.t === "mic-pcm")).toHaveLength(0);
     micFrames(context, 0.1);
     expect(sent.filter((message) => message.t === "mic-pcm")).toHaveLength(1);
     link.dispose();
@@ -469,8 +472,7 @@ describe("a microphone that gives nothing", () => {
     const reports = () => sent.flatMap(({ report }) => report ?? []);
     const states = () => sent.filter(({ t }) => t === "mic-state").map(({ ok }) => ok);
     /** The context in which frames come, if any does. */
-    const recording = () =>
-      h.contexts.filter((context) => context.processor?.onaudioprocess != null);
+    const recording = () => h.contexts.filter((context) => context.recorder?.onPiece != null);
     const open = () => tracks.filter(({ stopped }) => !stopped);
     return {
       ...h,

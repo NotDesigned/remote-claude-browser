@@ -95,6 +95,19 @@ export default defineConfig(
     rules: { "no-restricted-syntax": ["error", ...cdp] },
   },
   {
+    files: ["packages/{agent,viewer}/src/**"],
+    rules: {
+      "no-restricted-properties": [
+        "error",
+        {
+          property: "createScriptProcessor",
+          message:
+            "Its two buffers are written over while the page is busy: sound is lost, and heard twice. Use MediaStreamTrackProcessor or a worklet.",
+        },
+      ],
+    },
+  },
+  {
     files: ["packages/agent/src/**"],
     rules: {
       "no-restricted-syntax": [
