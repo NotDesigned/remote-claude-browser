@@ -28,6 +28,14 @@ const timer = watchdog(150_000);
 const COUNT = 60;
 const EVERY_S = 0.05;
 const LINK = { rttMs: 60, jitterMs: 6, stallRate: 0, lossRate: 0 };
+/** A phone's: now and then nothing comes for a quarter of a second, and then all at once. */
+const PHONE_LINK = {
+  rttMs: 130,
+  jitterMs: 10,
+  stallRate: 0,
+  lossRate: 0,
+  stalls: { every: 12, ms: 250 },
+};
 
 const esbuild = createRequire(resolve("packages/agent/package.json"))(
   "esbuild",
@@ -195,15 +203,14 @@ const signedIn = {
   origin: `http://127.0.0.1:${(front.address() as AddressInfo).port}`,
 };
 
-const heardIn = (encoded: unknown) =>
-  Marks.heardOrder(decodeVoiceSamples(String(encoded)), COUNT).join(" ");
 const ALL = Array.from({ length: COUNT }, (_, id) => id).join(" ");
 
-async function talk(isBusy: boolean): Promise<string[]> {
+async function talk(when: "idle" | "busy" | "on a phone's link"): Promise<string[]> {
+  const isBusy = when === "busy";
   const viewer = await openViewer({
     gateway: signedIn,
-    owner: `voice-${isBusy ? "busy" : "idle"}`,
-    link: LINK,
+    owner: `voice-${when.replace(/\W/g, "")}`,
+    link: isBusy || when === "idle" ? LINK : PHONE_LINK,
     context: { viewport: { width: 1000, height: 700 }, permissions: ["microphone"] },
   });
   try {
@@ -232,17 +239,23 @@ async function talk(isBusy: boolean): Promise<string[]> {
       viewer.remote(tab!, "void window.speak()"),
     ]);
     await delay(COUNT * EVERY_S * 1_000 + 3_000);
-    const said = heardIn(await viewer.remote(tab!, "window.said()"));
-    const heard = heardIn(await page.evaluate("person.heard()"));
     const wrong: string[] = [];
-    for (const [what, got] of [
-      ["the page hears of the person", said],
-      ["the person hears of the page", heard],
+    for (const [what, recorded] of [
+      ["the page hears of the person", await viewer.remote(tab!, "window.said()")],
+      ["the person hears of the page", await page.evaluate("person.heard()")],
     ] as const) {
+      const sound = decodeVoiceSamples(String(recorded));
+      const got = Marks.heardOrder(sound, COUNT).join(" ");
+      const breaks = Marks.breaksIn(sound, COUNT, EVERY_S);
+      // Claude's microphone starts 60 ms ahead, to answer soon, and learns from the first stall: pieces of what a
+      // person says may be parted there, which a recognizer does not mind as an ear does.
+      const mayBreak = when === "on a phone's link" && what === "the page hears of the person";
+      // More than two, and it has learned nothing.
+      const isRight = got === ALL && breaks.length <= (mayBreak ? 2 : 0);
       console.log(
-        `${got === ALL ? "ok   " : "WRONG"} ${isBusy ? "busy" : "idle"}, ${what}: ${got || "nothing"}`,
+        `${isRight ? "ok   " : "WRONG"} ${when}, ${what}: ${got || "nothing"}; breaks of ${breaks.join(", ") || "0"} ms`,
       );
-      if (got !== ALL) wrong.push(what);
+      if (!isRight) wrong.push(`${when}, ${what}`);
     }
     return wrong;
   } finally {
@@ -251,7 +264,11 @@ async function talk(isBusy: boolean): Promise<string[]> {
 }
 
 try {
-  const wrong = [...(await talk(false)), ...(await talk(true))];
+  const wrong = [
+    ...(await talk("idle")),
+    ...(await talk("busy")),
+    ...(await talk("on a phone's link")),
+  ];
   if (wrong.length > 0)
     console.log(
       gateway

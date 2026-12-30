@@ -25,7 +25,7 @@ import { createMicrophone, type Recorder, type VoiceUp } from "./microphone";
 import recorderScript from "./recorder.worklet.ts?worker&url";
 
 /** Sound starts this far ahead, to ride out uneven arrival. */
-const PLAY_LEAD_S = 0.15;
+const PLAY_LEAD_S = 0.3;
 /** Later than this and answering in time matters more than playing everything. */
 const PLAY_MAX_LAG_S = 2;
 /** Without the WebRTC path by then, the sound plays through Web Audio directly. */
@@ -397,6 +397,7 @@ export function createVoiceLink(
     recording: (on) => setSession(on ? "play-and-record" : null),
     isHidden,
     isPlaying,
+    breaks: () => queue.breaks(),
     onSilent: onMicSilent,
   });
 

@@ -895,6 +895,37 @@ describe("a microphone that gives nothing", () => {
     d.link.dispose();
   });
 
+  it("cuts nothing that is heard as it is set up anew for giving nothing at all, as a headset does", async () => {
+    const d = device({ safari: false });
+    const sound = encodeVoiceSamples(new Float32Array(24_000).fill(0.5));
+    let at = 0;
+    d.link.setMic("t1", true);
+    await d.pass(4_000, () => {
+      if (at % 10 === 0) d.link.play(sound);
+      at += 1;
+      d.context().currentTime += 0.1;
+    });
+    expect(d.contexts).toHaveLength(1);
+    d.link.dispose();
+  });
+
+  it("gets a fresh context in the end, though something plays all the while", async () => {
+    const d = device({ safari: false });
+    const sound = encodeVoiceSamples(new Float32Array(24_000).fill(0.5));
+    let at = 0;
+    d.link.setMic("t1", true);
+    const speaks = () => {
+      if (at % 10 === 0) d.link.play(sound);
+      at += 1;
+      d.context().currentTime += 0.1;
+    };
+    await d.pass(10_000, speaks);
+    expect([d.contexts.length, d.tracks.length]).toEqual([1, 2]);
+    await d.pass(10_000, speaks);
+    expect(d.contexts).toHaveLength(2);
+    d.link.dispose();
+  });
+
   it("is set up anew where a context does not take it", async () => {
     const d = device({ safari: false });
     const made = d.env.createContext;
@@ -923,7 +954,7 @@ describe("a microphone that gives nothing", () => {
     const last = d.sent.at(-1) as unknown as { pcm: string; report: MicReport };
     expect(last.report).toEqual({
       ...{ isOn: false, seconds: 1, frames: 5, held: 0, level: "loud", renewed: 0 },
-      ...{ context: "running", rate: 24_000, route: "pending" },
+      ...{ context: "running", rate: 24_000, breaks: 0, route: "pending" },
       loopback: { ice: "new", sender: 1, receiver: 1 },
     });
     expect(last.pcm).toBe(encodeVoiceSamples(new Float32Array(240)));

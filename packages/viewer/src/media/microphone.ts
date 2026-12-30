@@ -100,6 +100,8 @@ export interface MicrophoneOptions {
   recording(on: boolean): void;
   /** Nobody looks at the page: a computer's goes on in the background, a phone's may stand still. */
   isHidden(): boolean;
+  /** How often what is heard has broken off, for the report. */
+  breaks(): number;
   /** Something is heard in the context there is. */
   isPlaying(): boolean;
   /** It is on and gives nothing but silence, or is heard again. */
@@ -143,6 +145,9 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
   let stalled = 0;
   let silent = 0;
   let hasSound = false;
+  /** The context's clock at the last look, and whether it has gone on since the one before. */
+  let clock = 0;
+  let isRunning = false;
   let tries = 0;
   /** The person is told that it gives nothing. */
   let isSaid = false;
@@ -252,8 +257,10 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
   /** Set up anew: in a fresh context first, and with another answer of the device after that. */
   const renew = (isDeaf: boolean) => {
     if (wanted === null || isAsking() || tries >= STALLED_LOOKS.length) return;
-    // What plays goes on where frames come: it is not the context that is dead.
-    const isFresh = stalled > 0 || !options.isPlaying();
+    // What plays goes on: it is not the context that is dead, though a headset may give nothing for a while.
+    // Where neither another start in it nor another answer of the device helped, it may be the context after all.
+    const isAlive = isRunning && context?.state === "running" && tries < 2;
+    const isFresh = !(isAlive && options.isPlaying());
     tries += 1;
     wanted.renewed += 1;
     stalled = 0;
@@ -264,6 +271,9 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
   function look() {
     if (wanted === null) return;
     watch();
+    const now = context?.currentTime ?? 0;
+    isRunning = now !== clock;
+    clock = now;
     const { frames, peak } = came;
     came = { frames: 0, peak: 0 };
     if (options.isHidden()) return;
@@ -300,6 +310,7 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
       context: context?.state ?? "none",
       rate: context?.sampleRate ?? 0,
       route: options.route(),
+      breaks: options.breaks(),
       ...((loopback) => loopback && { loopback })(options.loopback()),
     };
     // With a frame that is short and silent: an older gateway passes that on, and nothing is heard of it.

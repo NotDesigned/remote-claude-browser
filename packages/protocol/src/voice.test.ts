@@ -78,6 +78,39 @@ describe("voice queue", () => {
     expect(player.heard()).toEqual(upTo(42));
   });
 
+  it("starts further ahead where the sound broke off, and less so again after pauses", () => {
+    const player = playedBy(0.15, 2);
+    const stall = () => {
+      player.add(0);
+      player.wait(0.5);
+      player.add(1);
+      return player.late() - player.lengthS;
+    };
+    const first = stall();
+    expect(player.queue.breaks()).toBe(1);
+    expect(first).toBeCloseTo(0.15 + 0.5 - 0.15 - player.lengthS, 3);
+    // The next that is as late is covered by it.
+    player.wait(0.4);
+    expect(player.late()).toBeGreaterThan(0);
+    for (let turn = 0; turn < 20; turn++) {
+      player.add(2, 0.001);
+      player.wait(3);
+    }
+    player.add(3);
+    expect(player.late() - player.lengthS).toBeCloseTo(0.15, 2);
+  });
+
+  it("does not take a new sentence for one that broke off, where the quiet before it was left out", () => {
+    const player = playedBy(0.15, 2);
+    for (let sentence = 0; sentence < 4; sentence++) {
+      for (const frame of upTo(12)) player.add(frame);
+      player.add(12, 0.001);
+      player.wait(player.late() + 0.4);
+    }
+    player.add(0);
+    expect(player.late() - player.lengthS).toBeCloseTo(0.15, 3);
+  });
+
   it("leaves pauses out until it is back at its pace, and keeps them then", () => {
     const player = playedBy(0.15, 2);
     for (const frame of upTo(12)) player.add(frame);

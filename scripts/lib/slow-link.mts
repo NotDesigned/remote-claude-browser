@@ -19,6 +19,8 @@ export interface SlowLinkConfig {
   jitterMs: number;
   stallRate: number;
   lossRate: number;
+  /** Every so many pieces of a direction stall for so long: the same each time, unlike stallRate's. */
+  stalls?: { every: number; ms: number };
   /** Round trips of a new connection before its first byte: TCP's and TLS 1.3's are 2. */
   handshakes?: number;
   /** What slowProxy's link carries towards the viewer in a millisecond; unset or 0 for no limit. */
@@ -56,7 +58,9 @@ function lane(config: SlowLinkConfig, random: () => number, readyAt = 0) {
   let free = 0;
   const queue: Array<{ at: number; deliver: () => void }> = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let passed = 0;
   const passThrough =
+    config.stalls === undefined &&
     config.rttMs === 0 &&
     config.jitterMs === 0 &&
     config.stallRate === 0 &&
@@ -74,6 +78,8 @@ function lane(config: SlowLinkConfig, random: () => number, readyAt = 0) {
       if (passThrough) return deliver();
       const oneWay = config.rttMs / 2 + (random() * 2 - 1) * config.jitterMs;
       let stall = random() < config.stallRate ? 200 + random() * 400 : 0;
+      passed += 1;
+      if (config.stalls && passed % config.stalls.every === 0) stall += config.stalls.ms;
       if (random() < (config.lossRate ?? 0)) stall += rto + random() * config.jitterMs;
       const now = performance.now();
       free = Math.max(free, now) + (config.bytesPerMs ? bytes / config.bytesPerMs : 0);

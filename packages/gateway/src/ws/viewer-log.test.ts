@@ -146,6 +146,9 @@ it("says how a capture of the microphone went, and nothing that is not of the ki
   expect(micLine("client-1", { ...report, ...told })).toMatch(
     /WebRTC \? with \? and \? addresses$/,
   );
+  expect(micLine("client-1", { ...report, breaks: 4 })).toMatch(
+    /sound by webrtc, which broke off 4×$/,
+  );
   const nothing = (is: string) =>
     `voice: client-1 microphone ${is} on for ? s, ? frames, ?, ? held back, renewed ?×, ` +
     "context ? at ? Hz, sound by ?";
