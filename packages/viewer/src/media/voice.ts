@@ -12,6 +12,11 @@
  * by an <audio> element in this document. Where that connection cannot be made, the sound plays
  * through Web Audio directly and the microphone is held back while it plays (half duplex): Claude
  * cannot be interrupted by voice then, but it no longer hears itself.
+ *
+ * Two audio contexts: one plays, for as long as this page is there, and the microphone has another
+ * for each recording. In Safari all the sound of a context with a worklet is made on the worklet's
+ * thread, which is no real-time one, and the thread of the sound waits for it each time (WebKit's
+ * SharedAudioDestination::sharedRender): on a phone that is busy, what plays is in pieces.
  */
 import {
   PAUSE_PEAK,
@@ -21,7 +26,7 @@ import {
   type LoopbackState,
   type TabId,
 } from "@mirror/protocol";
-import { createMicrophone, type Recorder, type VoiceUp } from "./microphone";
+import { createMicrophone, isCutOff, wake, type Recorder, type VoiceUp } from "./microphone";
 import recorderScript from "./recorder.worklet.ts?worker&url";
 
 /** Sound starts this far ahead, to ride out uneven arrival. */
@@ -34,7 +39,16 @@ const LOOPBACK_TIMEOUT_MS = 5_000;
 const HALF_DUPLEX_TAIL_S = 0.3;
 /** How often the clock of the context is looked at while it plays; standing for two of them, it is dead. */
 const CLOCK_MS = 500;
+/** With the microphone on it is waited for longer: a headset changes its ways as that opens. */
+const STILL_LOOKS = 2;
+const STILL_LOOKS_RECORDING = 4;
 const MOST_DROPPED = 4;
+/**
+ * The rate at which Safari records. Its contexts with the same rate share one output and its thread, so the
+ * microphone's has one that no device has, and nothing else here. Three times the voice's: every sample sent is
+ * the average of as many.
+ */
+const SAFARI_MIC_RATE = 3 * VOICE_SAMPLE_RATE;
 
 /** How the remote page's sound reaches the speaker. */
 export type VoiceRoute = "pending" | "webrtc" | "direct";
@@ -54,7 +68,12 @@ export interface VoiceLink {
 
 /** What the link uses from the browser; tests pass their own. */
 export interface VoiceEnv {
+  /** To play in: no worklet may ever be in it. */
   createContext(): AudioContext;
+  /** To record in. */
+  createMicContext(): AudioContext;
+  /** Has the recorder's script at hand, as the first recording does not wait for it then. */
+  fetchRecorder(): void;
   getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream>;
   /** Null where the browser has no WebRTC. */
   createPeer: (() => RTCPeerConnection) | null;
@@ -74,26 +93,28 @@ export const RECORDER_ADDRESS = ((at) => at.origin + at.pathname)(
   new URL(recorderScript, globalThis.location?.href ?? "http://localhost"),
 );
 
-/** For each context, once its script is there: that is loaded as the context is made, before anybody speaks. */
-const recorderScripts = new WeakMap<AudioContext, Promise<void>>();
-const loadRecorder = async (context: AudioContext): Promise<void> => {
-  const known = recorderScripts.get(context);
-  if (known !== undefined) return known;
-  const loading = context.audioWorklet.addModule(recorderScript);
-  recorderScripts.set(context, loading);
-  // One that did not come is asked for again.
-  loading.catch(() => recorderScripts.delete(context));
-  return loading;
-};
+let isRecorderFetched = false;
+/** Into the browser's cache, where it stays: each context loads it from there. */
+async function fetchRecorder(): Promise<void> {
+  if (isRecorderFetched) return;
+  isRecorderFetched = true;
+  try {
+    const response = await fetch(recorderScript);
+    await response.arrayBuffer();
+    isRecorderFetched = response.ok;
+  } catch {
+    isRecorderFetched = false;
+  }
+}
 
 async function createRecorder(context: AudioContext): Promise<Recorder> {
-  await loadRecorder(context);
+  await context.audioWorklet.addModule(recorderScript);
   const node = new AudioWorkletNode(context, "recorder", {
     numberOfInputs: 1,
     channelCount: 1,
     channelCountMode: "explicit",
   });
-  const recorder: Recorder = { node, onPiece: null, end: () => node.port.postMessage(null) };
+  const recorder: Recorder = { node, onPiece: null };
   node.port.onmessage = ({ data }: MessageEvent<{ samples: Float32Array; at: number }>) =>
     recorder.onPiece?.(data.samples, data.at);
   return recorder;
@@ -102,11 +123,14 @@ async function createRecorder(context: AudioContext): Promise<Recorder> {
 function browserEnv(): VoiceEnv {
   const nav = navigator as Navigator & { audioSession?: AudioSession };
   return {
-    createContext: () => {
-      const context = new AudioContext({ latencyHint: "interactive" });
-      void loadRecorder(context).catch(() => undefined);
-      return context;
-    },
+    createContext: () => new AudioContext({ latencyHint: "interactive" }),
+    createMicContext: () =>
+      new AudioContext({
+        latencyHint: "interactive",
+        // Elsewhere the device's own: Firefox does not take a stream of another rate.
+        ...(nav.audioSession !== undefined && { sampleRate: SAFARI_MIC_RATE }),
+      }),
+    fetchRecorder: () => void fetchRecorder(),
     getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
     createPeer:
       typeof RTCPeerConnection === "function"
@@ -244,6 +268,8 @@ export function createVoiceLink(
   let heardUntil = 0;
   let sessionTypeBefore: string | null = null;
   let clockTimer: ReturnType<typeof setTimeout> | null = null;
+  /** For how many looks its clock has stood. */
+  let still = 0;
   /** Contexts thrown away in a row, as their clock stood. */
   let dropped = 0;
 
@@ -323,14 +349,14 @@ export function createVoiceLink(
   };
 
   /**
-   * One context for playing and recording, so a phone has a single audio session to settle. Until
-   * the WebRTC path is up, sound plays straight to the speaker and the microphone is held meanwhile.
+   * The one that plays. Until the WebRTC path is up, sound plays straight to the speaker and the
+   * microphone is held meanwhile.
    */
   const getContext = (): AudioContext => {
     if (context === null) {
       context = env.createContext();
       queue = createVoiceQueue(PLAY_LEAD_S, PLAY_MAX_LAG_S);
-      heardUntil = 0;
+      heardUntil = still = 0;
       output = context.createGain();
       outbound = context.createMediaStreamDestination();
       output.connect(outbound);
@@ -338,20 +364,22 @@ export function createVoiceLink(
       routeNow = "pending";
       toSpeaker(true);
     }
-    // Refused while it is interrupted, and without a user's action.
-    if (context.state !== "running") void context.resume().catch(() => undefined);
+    wake(context);
     return context;
   };
 
   const isPlaying = () => context !== null && context.currentTime < queue.endsAt();
   /** Only direct playback, which the echo canceller may not know about, holds the microphone. */
-  const holdMic = (at: number): boolean =>
+  const holdMic = (agoS: number): boolean =>
     routeNow !== "webrtc" &&
     context !== null &&
+    // One that stands still is not heard, whatever waits in it.
+    context.state === "running" &&
+    still === 0 &&
     // Nothing was played in one that is new, with its clock near 0.
     heardUntil > 0 &&
     // What was late may have been given up since.
-    at < Math.min(heardUntil, queue.endsAt()) + HALF_DUPLEX_TAIL_S;
+    context.currentTime - agoS < Math.min(heardUntil, queue.endsAt()) + HALF_DUPLEX_TAIL_S;
 
   const setSession = (type: string | null) => {
     const session = env.audioSession;
@@ -382,50 +410,49 @@ export function createVoiceLink(
   const microphone = createMicrophone({
     getUserMedia: env.getUserMedia,
     send: (message) => send?.(message),
-    context(fresh) {
-      // The one there is first: it was made as the person acted, which a browser may ask of another.
-      if (fresh || context?.state === "closed") dropContext();
-      const within = getContext();
-      tryLoopback();
-      return within;
-    },
+    createContext: env.createMicContext,
     route: () => routeNow,
     loopback: () => (routeNow === "webrtc" ? undefined : (loopback?.state() ?? loopbackEnded)),
     isHeld: holdMic,
     recorder: env.createRecorder,
-    // Safari: a voice call's session, whose processing cancels what this device plays.
-    recording: (on) => setSession(on ? "play-and-record" : null),
+    recording(on) {
+      // Safari: a voice call's session, whose processing cancels what this device plays.
+      setSession(on ? "play-and-record" : null);
+      if (!on) return;
+      getContext();
+      tryLoopback();
+    },
     isHidden,
-    isPlaying,
     breaks: () => queue.breaks(),
     onSilent: onMicSilent,
   });
 
   /**
    * Whether what is played is heard: Safari can leave a context that says it runs while its clock stands.
-   * With the microphone on its frames show that as well. `isBack`: the page is in view again, and one that
-   * does not go on by itself is no better.
+   * `isBack`: the page is in view again, and one that does not go on by itself is no better.
    */
   const watchClock = (isBack = false) => {
     if (clockTimer !== null && !isBack) return;
     if (clockTimer !== null) clearTimeout(clockTimer);
     let last = context?.currentTime ?? 0;
-    let still = 0;
+    if (isBack) still = 0;
     const look = () => {
       clockTimer = null;
-      if (context === null || microphone.isOn() || isHidden()) return;
+      if (context === null || isHidden()) return;
       const { state, currentTime } = context;
       const runs = state === "running";
       still = runs && currentTime !== last ? 0 : still + 1;
       last = currentTime;
       if (still === 0) dropped = 0;
       // Without a user's action yet, a context waits for one.
-      if (!runs && !isBack) return;
-      if (still >= 2 && dropped < MOST_DROPPED) {
+      if (!runs && !isBack) return void (still = 0);
+      const most = microphone.isOn() ? STILL_LOOKS_RECORDING : STILL_LOOKS;
+      if (still >= most && dropped < MOST_DROPPED) {
         dropped += 1;
         return dropContext();
       }
-      if (still === 1 || (runs && isPlaying())) clockTimer = setTimeout(look, CLOCK_MS);
+      if ((still > 0 && still < most) || (runs && isPlaying()))
+        clockTimer = setTimeout(look, CLOCK_MS);
     };
     clockTimer = setTimeout(look, CLOCK_MS);
   };
@@ -475,10 +502,10 @@ export function createVoiceLink(
     setMic: microphone.set,
     unlock() {
       dropped = 0;
-      // Interrupted, as Safari calls it, it may not start again; one made as the person acts does.
-      const isDead = context !== null && !/^(running|suspended)$/.test(context.state);
-      microphone.touched(isDead);
-      if (isDead && !microphone.isOn()) dropContext();
+      env.fetchRecorder();
+      microphone.touched();
+      // One made as the person acts does start.
+      if (context !== null && isCutOff(context)) dropContext();
       getContext();
       playElement();
     },

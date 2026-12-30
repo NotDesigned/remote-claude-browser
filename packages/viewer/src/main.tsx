@@ -11,7 +11,7 @@ import "./styles/panels.css";
 
 // WebKit suppresses parent-installed input listeners in script-disabled frames. All modules
 // are loaded now. Lock subsequent script execution and frame navigation before creating mirrors.
-// All but one file of our own, by its whole address: each audio context loads the microphone's recorder
+// All but one file of our own, by its whole address: each recording loads the microphone's recorder
 // anew, and in a page or a mirror that script does nothing (scripts/voice-whole-smoke.mts).
 const replayPolicy = document.createElement("meta");
 replayPolicy.httpEquiv = "Content-Security-Policy";

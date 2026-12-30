@@ -89,6 +89,19 @@ function device({ count, everyS }: { count: number; everyS: number }) {
     microphone ??= new AudioContext().createMediaStreamDestination();
     return microphone;
   };
+  // A worklet in a context that plays has Safari make all its sound on a thread that is not in time (viewer's
+  // voice.ts). Chromium does not mind, so it is looked at by itself.
+  const [withWorklet, playing] = [new Set<AudioWorklet>(), new Set<AudioWorklet>()];
+  const { addModule } = Worklet.prototype;
+  AudioWorklet.prototype.addModule = function (this: AudioWorklet, ...args) {
+    withWorklet.add(this);
+    return addModule.apply(this, args);
+  };
+  const { start } = AudioBufferSourceNode.prototype;
+  AudioBufferSourceNode.prototype.start = function (this: AudioBufferSourceNode, ...args) {
+    playing.add((this.context as AudioContext).audioWorklet);
+    return start.apply(this, args);
+  };
   MediaDevices.prototype.getUserMedia = async () => {
     await (get().context as AudioContext).resume();
     return get().stream.clone();
@@ -105,6 +118,10 @@ function device({ count, everyS }: { count: number; everyS: number }) {
         source.start(context.currentTime + 0.3);
       },
       heard: whole,
+      worklets: () => ({
+        recording: withWorklet.size,
+        playing: [...playing].filter((one) => withWorklet.has(one)).length,
+      }),
     },
   });
 }
@@ -240,6 +257,9 @@ async function talk(when: "idle" | "busy" | "on a phone's link"): Promise<string
     ]);
     await delay(COUNT * EVERY_S * 1_000 + 3_000);
     const wrong: string[] = [];
+    const worklets = (await page.evaluate("person.worklets()")) as { recording: number };
+    assert.ok(worklets.recording > 0, "the microphone's recorder is loaded");
+    assert.deepEqual(worklets, { ...worklets, playing: 0 }, "a worklet is where the sound plays");
     for (const [what, recorded] of [
       ["the page hears of the person", await viewer.remote(tab!, "window.said()")],
       ["the person hears of the page", await page.evaluate("person.heard()")],
