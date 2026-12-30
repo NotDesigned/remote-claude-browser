@@ -1,8 +1,15 @@
-import type { AgentCmdInput, AgentMsg, CmdRes, Up } from "@mirror/protocol";
+import type { AgentCmdInput, AgentMsg, CaretPlace, CmdRes, Up } from "@mirror/protocol";
 import { Mod, NODE_IN_FRAME_ERROR } from "@mirror/protocol";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentLink, CdpSend } from "../types";
-import { createInputRelay, valueFailureReason, type InputMsg, type InputOutcome } from "./relay";
+import {
+  KEEPING_MS,
+  STALL_MS,
+  createInputRelay,
+  valueFailureReason,
+  type InputMsg,
+  type InputOutcome,
+} from "./relay";
 
 const pointer = (kind: "move" | "down" | "up" | "wheel"): Extract<Up, { t: "ptr" }> => ({
   t: "ptr",
@@ -195,7 +202,7 @@ describe("InputRelay acknowledgement hooks", () => {
   it("waits no longer for a page that takes no more: what Chromium has is done, the rest refused", async () => {
     const reported: Array<[number | undefined, string]> = [];
     const h = harness({
-      cdpAnswer: (params) => (params?.type === "keyDown" ? new Promise(() => {}) : undefined),
+      cdpAnswer: () => (h.cdp.length < 3 ? new Promise(() => {}) : undefined),
       hooks: { onDispatched: (_viewer, msg, outcome) => reported.push([msg.iseq, outcome]) },
     });
     const key = (kind: "down" | "up", iseq: number): InputMsg => ({
@@ -212,7 +219,8 @@ describe("InputRelay acknowledgement hooks", () => {
       h.relay("driver", key("up", 2)),
       h.relay("driver", { t: "text", tab: "tab-1", insert: "b", iseq: 3 }),
     ];
-    await vi.waitFor(() => expect(h.cdp).toHaveLength(1));
+    // The page has not come to the second, which waits in Chromium behind the first.
+    await vi.waitFor(() => expect(h.cdp).toHaveLength(2));
     h.relay.resetTab("tab-1");
     expect(await Promise.all(inputs)).toEqual([true, false, false]);
     expect(reported).toEqual([
@@ -222,7 +230,100 @@ describe("InputRelay acknowledgement hooks", () => {
     ]);
     // What comes next is another queue's.
     expect(await h.relay("driver", key("up", 4))).toBe(true);
-    expect(h.cdp.map(({ params }) => params?.type)).toEqual(["keyDown", "keyUp"]);
+    expect(h.cdp.map(({ params }) => params?.type)).toEqual(["keyDown", "keyUp", "keyUp"]);
+  });
+
+  describe("handled", () => {
+    /** Chromium answers the keys as the test says, and the tab's input so far is waited for after `ms`. */
+    async function typed(keys: readonly string[], ms = 0) {
+      const answers: (() => void)[] = [];
+      const h = harness({ cdpAnswer: () => new Promise<void>((resolve) => answers.push(resolve)) });
+      for (const key of keys)
+        void h.relay("driver", { t: "key", tab: "tab-1", kind: "down", key, code: "", mods: 0 });
+      await vi.advanceTimersByTimeAsync(ms);
+      let isOver = false;
+      void h.relay.handled("tab-1").then(() => (isOver = true));
+      await vi.advanceTimersByTimeAsync(0);
+      return { ...h, answers, isOver: () => isOver };
+    }
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+
+    it("waits for all that was typed, as long as the page takes some of it", async () => {
+      const { answers, isOver } = await typed(["a", "b", "c"]);
+      for (const answer of answers) {
+        await vi.advanceTimersByTimeAsync(STALL_MS - 1);
+        expect(isOver()).toBe(false);
+        answer();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(answers).toHaveLength(3);
+      expect(isOver()).toBe(true);
+    });
+
+    it("leaves a page as long to keep a draft as the person gave it, up to a second", async () => {
+      for (const [waited, left] of [
+        [300, 300],
+        [5_000, KEEPING_MS],
+      ] as const) {
+        const { relay, answers, isOver } = await typed(["a"], waited);
+        // On the way to the button.
+        void relay("driver", { ...pointer("move"), nodeId: -1, buttons: 0 });
+        answers[0]!();
+        await vi.advanceTimersByTimeAsync(left - 1);
+        expect(isOver()).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(isOver()).toBe(true);
+      }
+    });
+
+    it("gives up a page that takes none of it", async () => {
+      const { isOver } = await typed(["a"]);
+      await vi.advanceTimersByTimeAsync(STALL_MS - 1);
+      expect(isOver()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(isOver()).toBe(true);
+    });
+
+    it("does not wait for what is typed after, for a page that is gone, or where nothing was", async () => {
+      expect((await typed([])).isOver()).toBe(true);
+      const { relay, answers, isOver } = await typed(["a"]);
+      void relay("driver", { t: "key", tab: "tab-1", kind: "up", key: "a", code: "", mods: 0 });
+      answers[0]!();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(isOver()).toBe(true);
+      const left = await typed(["a"]);
+      left.relay.resetTab("tab-1");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(left.isOver()).toBe(true);
+    });
+  });
+
+  it("gives the page a letter without waiting for the one before, and waits where the focus may go elsewhere", async () => {
+    const answers: (() => void)[] = [];
+    const h = harness({ cdpAnswer: () => new Promise<void>((resolve) => answers.push(resolve)) });
+    const down = (key: string, more: { mods?: number; caret?: CaretPlace } = {}) =>
+      void h.relay("driver", {
+        ...{ t: "key", tab: "tab-1", kind: "down", key, code: "", mods: 0 },
+        ...more,
+      });
+    const given = async () => {
+      await new Promise((resolve) => setTimeout(resolve));
+      return h.cdp.map(({ params }) => params?.key);
+    };
+    for (const key of ["a", "好", "ArrowLeft", "Backspace", "Tab", "b", "c"]) down(key);
+    down("z", { mods: Mod.Ctrl });
+    const letters = ["a", "好", "ArrowLeft", "Backspace"];
+    expect(await given()).toEqual(letters);
+    for (const answer of answers.splice(0)) answer();
+    expect(await given()).toEqual([...letters, "Tab"]);
+    answers.shift()!();
+    expect(await given()).toEqual([...letters, "Tab", "b", "c"]);
+    answers.shift()!();
+    // The page has come to one of the two.
+    expect((await given()).at(-1)).toBe("c");
+    answers.shift()!();
+    expect((await given()).at(-1)).toBe("z");
   });
 
   it("holds a text back while the page is about to be replaced, and drops it with the page", async () => {
