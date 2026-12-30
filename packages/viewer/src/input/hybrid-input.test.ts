@@ -3406,6 +3406,33 @@ describe("hybrid input: editing hosts", () => {
     }
   });
 
+  it("holds an edit of a text that a button may have sent as long after the page's answer as that may clear it", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("see teh");
+    t.settle("see teh");
+    const control = t.doc.createElement("button");
+    control.closest = (selector: string) => (selector === SEND_CONTROLS ? control : null) as never;
+    t.doc.emit(fakeEvent("mousedown", { target: control }));
+    // The press, which gets a number as any input.
+    t.typeElsewhere("");
+    t.clear();
+    t.advance(150);
+    t.edit("insertReplacementText", "see the", 7);
+    // The press was long on its way.
+    t.advance(600);
+    t.settle("see teh");
+    t.reconciles.length = 0;
+    t.advance(KEPT_MS - 1);
+    expect([t.reconciles.length, t.log()]).toEqual([0, []]);
+    // Only now is the page's copy asked for, which has the text still: the edit goes.
+    t.advance(1);
+    expect([t.reconciles.length, t.log()]).toEqual([1, []]);
+    t.set("see teh");
+    t.hybrid.patched();
+    expect(t.log()).toEqual(["Backspace", "Backspace", "text:he"]);
+  });
+
   it("takes no text that the page has cleared for an edit that waits, as one comes back to the field", async () => {
     const t = setup({ editable: true });
     t.focus();

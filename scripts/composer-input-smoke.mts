@@ -653,7 +653,7 @@ async function rounds(mirror: Mirror): Promise<void> {
  * page that clears its composer only after a round trip.
  */
 async function sends(mirror: Mirror) {
-  const { label, softKeyboard, page, remote, mirrored, type, compose, cdp, watch } = mirror;
+  const { label, softKeyboard, page, remote, mirrored, type, compose, cdp, watch, hold } = mirror;
   const cases: Array<{
     name: string;
     text: Array<string | [string, string]>;
@@ -766,6 +766,26 @@ async function sends(mirror: Mirror) {
       allows: {
         why: "the correction is the person's, and only the page knows that the text is gone",
         texts: ["see the"],
+      },
+    },
+    // The press is late, as when some of it was lost on its way: the page has the text still at first.
+    {
+      name: "autocorrect after a send button that comes late",
+      text: ["read teh"],
+      expected: "read teh",
+      how: "button",
+      clearDelay: 300,
+      // The page has all of the text by then.
+      pause: 500,
+      beforeSend: async () => hold(true),
+      afterSend: async () => {
+        await replaceWord("teh", "the", 150);
+        await page.waitForTimeout(430);
+        hold(false);
+      },
+      allows: {
+        why: "the correction is the person's, and only the page knows that the text is gone",
+        texts: ["read the"],
       },
     },
     {
