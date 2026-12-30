@@ -100,6 +100,8 @@ export interface MicrophoneOptions {
   recording(on: boolean): void;
   /** Nobody looks at the page: a computer's goes on in the background, a phone's may stand still. */
   isHidden(): boolean;
+  /** How often what is heard has broken off, for the report. */
+  breaks(): number;
   /** Something is heard in the context there is. */
   isPlaying(): boolean;
   /** It is on and gives nothing but silence, or is heard again. */
@@ -256,7 +258,9 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
   const renew = (isDeaf: boolean) => {
     if (wanted === null || isAsking() || tries >= STALLED_LOOKS.length) return;
     // What plays goes on: it is not the context that is dead, though a headset may give nothing for a while.
-    const isFresh = !(isRunning && options.isPlaying());
+    // Where neither another start in it nor another answer of the device helped, it may be the context after all.
+    const isAlive = isRunning && context?.state === "running" && tries < 2;
+    const isFresh = !(isAlive && options.isPlaying());
     tries += 1;
     wanted.renewed += 1;
     stalled = 0;
@@ -306,6 +310,7 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
       context: context?.state ?? "none",
       rate: context?.sampleRate ?? 0,
       route: options.route(),
+      breaks: options.breaks(),
       ...((loopback) => loopback && { loopback })(options.loopback()),
     };
     // With a frame that is short and silent: an older gateway passes that on, and nothing is heard of it.

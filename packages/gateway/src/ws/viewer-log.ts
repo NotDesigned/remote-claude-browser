@@ -70,7 +70,7 @@ export function closedBy(code: number, reason: string): string {
  * the device that gives nothing, and else the way from here to the page. It comes from outside.
  */
 export function micLine(sessionId: string, given: { [Of in keyof MicReport]?: unknown } | null) {
-  const { isOn, seconds, frames, held, level, context, rate, route, renewed, loopback } =
+  const { isOn, seconds, frames, held, level, context, rate, route, renewed, breaks, loopback } =
     given ?? {};
   const word = (value: unknown) =>
     typeof value === "string" && /^[a-z]{1,20}$/.test(value) ? value : "?";
@@ -81,7 +81,8 @@ export function micLine(sessionId: string, given: { [Of in keyof MicReport]?: un
     `voice: ${sessionId} microphone ${isOn === true ? "is" : "was"} on for ${count(seconds)} s, ` +
     `${count(frames)} frames, ${word(level)}, ${count(held)} held back, renewed ${count(renewed)}×, ` +
     `context ${word(context)} at ${count(rate)} Hz, sound by ${word(route)}` +
-    (loopback ? tried : "")
+    (loopback ? tried : "") +
+    (breaks === undefined ? "" : `, which broke off ${count(breaks)}×`)
   );
 }
 

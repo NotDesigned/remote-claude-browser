@@ -250,7 +250,8 @@ async function talk(when: "idle" | "busy" | "on a phone's link"): Promise<string
       // Claude's microphone starts 60 ms ahead, to answer soon, and learns from the first stall: pieces of what a
       // person says may be parted there, which a recognizer does not mind as an ear does.
       const mayBreak = when === "on a phone's link" && what === "the page hears of the person";
-      const isRight = got === ALL && (breaks.length === 0 || mayBreak);
+      // More than two, and it has learned nothing.
+      const isRight = got === ALL && breaks.length <= (mayBreak ? 2 : 0);
       console.log(
         `${isRight ? "ok   " : "WRONG"} ${when}, ${what}: ${got || "nothing"}; breaks of ${breaks.join(", ") || "0"} ms`,
       );

@@ -87,6 +87,7 @@ describe("voice queue", () => {
       return player.late() - player.lengthS;
     };
     const first = stall();
+    expect(player.queue.breaks()).toBe(1);
     expect(first).toBeCloseTo(0.15 + 0.5 - 0.15 - player.lengthS, 3);
     // The next that is as late is covered by it.
     player.wait(0.4);
@@ -97,6 +98,17 @@ describe("voice queue", () => {
     }
     player.add(3);
     expect(player.late() - player.lengthS).toBeCloseTo(0.15, 2);
+  });
+
+  it("does not take a new sentence for one that broke off, where the quiet before it was left out", () => {
+    const player = playedBy(0.15, 2);
+    for (let sentence = 0; sentence < 4; sentence++) {
+      for (const frame of upTo(12)) player.add(frame);
+      player.add(12, 0.001);
+      player.wait(player.late() + 0.4);
+    }
+    player.add(0);
+    expect(player.late() - player.lengthS).toBeCloseTo(0.15, 3);
   });
 
   it("leaves pauses out until it is back at its pace, and keeps them then", () => {

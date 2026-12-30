@@ -397,6 +397,7 @@ export function createVoiceLink(
     recording: (on) => setSession(on ? "play-and-record" : null),
     isHidden,
     isPlaying,
+    breaks: () => queue.breaks(),
     onSilent: onMicSilent,
   });
 

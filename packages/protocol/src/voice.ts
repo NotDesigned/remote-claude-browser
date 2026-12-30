@@ -24,6 +24,8 @@ export interface MicReport {
   route: string;
   /** Where the sound is not played over WebRTC, how far the last attempt came. */
   loopback?: LoopbackState;
+  /** How often the page's sound has broken off here since it began to play, as it came late. */
+  breaks?: number;
   /** How often it was set up anew, as nothing came. */
   renewed: number;
 }
@@ -59,6 +61,8 @@ export interface VoiceSound {
 export interface VoiceQueue {
   /** When the last frame ends, on the clock `add` is given. */
   endsAt(): number;
+  /** How often the sound has broken off in the middle, as the next frame was late. */
+  breaks(): number;
   /** Plays a frame after those before it; `make` is called unless it is left out. */
   add(now: number, samples: Float32Array, make: () => VoiceSound): void;
 }
@@ -80,6 +84,7 @@ export function createVoiceQueue(leadS: number, maxLagS: number): VoiceQueue {
   let waiting: (Frame & { sound: VoiceSound; at: number })[] = [];
   let endsAt = 0;
   let lead = leadS;
+  let breaks = 0;
   /** The last frame was sound: what comes after its end is late, and no new sentence. */
   let isSpeaking = false;
   const append = ({ make, lengthS }: Frame) => {
@@ -90,10 +95,13 @@ export function createVoiceQueue(leadS: number, maxLagS: number): VoiceQueue {
   };
   return {
     endsAt: () => endsAt,
+    breaks: () => breaks,
     add(now, samples, make) {
       waiting = waiting.filter(({ at }) => at > now);
       const late = endsAt - now;
       const isPause = samples.every((sample) => Math.abs(sample) < PAUSE_PEAK);
+      const brokeOff = isSpeaking;
+      isSpeaking = !isPause;
       if (late > 2 * lead && isPause) return;
       if (late > maxLagS && waiting.length > 0) {
         const stopped = waiting;
@@ -105,13 +113,13 @@ export function createVoiceQueue(leadS: number, maxLagS: number): VoiceQueue {
       }
       if (endsAt <= now) {
         const missing = now - endsAt;
+        if (brokeOff && missing < maxLagS) breaks += 1;
         lead =
-          isSpeaking && missing < maxLagS
+          brokeOff && missing < maxLagS
             ? Math.max(lead, Math.min(lead + missing, maxLagS / 4))
             : Math.max(leadS, lead * 0.9);
         endsAt = now + lead;
       }
-      isSpeaking = !isPause;
       append({ make, lengthS: samples.length / VOICE_SAMPLE_RATE });
     },
   };

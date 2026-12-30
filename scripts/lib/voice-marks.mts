@@ -126,7 +126,10 @@ export function frames(samples: Float32Array): string[] {
 export function heardOrder(recording: Float32Array, count: number): number[] {
   const copies: { id: number; at: number; level: number }[] = [];
   for (const { id, at, level } of hear(recording, count)) {
-    const same = copies.find((copy) => copy.id === id && at - copy.at < ONE_COPY_S);
+    // Two halves of one, parted by a break in the middle of it, are no more than one together.
+    const same = copies.find(
+      (copy) => copy.id === id && (at - copy.at < ONE_COPY_S || copy.level + level < 1.2),
+    );
     if (same === undefined) copies.push({ id, at, level });
     else same.level += level;
   }

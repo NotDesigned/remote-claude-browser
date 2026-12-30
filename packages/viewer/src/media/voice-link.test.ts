@@ -909,6 +909,23 @@ describe("a microphone that gives nothing", () => {
     d.link.dispose();
   });
 
+  it("gets a fresh context in the end, though something plays all the while", async () => {
+    const d = device({ safari: false });
+    const sound = encodeVoiceSamples(new Float32Array(24_000).fill(0.5));
+    let at = 0;
+    d.link.setMic("t1", true);
+    const speaks = () => {
+      if (at % 10 === 0) d.link.play(sound);
+      at += 1;
+      d.context().currentTime += 0.1;
+    };
+    await d.pass(10_000, speaks);
+    expect([d.contexts.length, d.tracks.length]).toEqual([1, 2]);
+    await d.pass(10_000, speaks);
+    expect(d.contexts).toHaveLength(2);
+    d.link.dispose();
+  });
+
   it("is set up anew where a context does not take it", async () => {
     const d = device({ safari: false });
     const made = d.env.createContext;
