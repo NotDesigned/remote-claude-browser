@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.20.14] - 2026-12-30
+
+### 新增
+
+无
+
+### 变更
+
 - 修复：远程页面还没跟上打字时按工具栏的刷新、前进、后退、打开网址或关闭标签页，还没送到页面的那部分字不再丢失。网关先把它们送完，再给网站留出保存草稿的时间（和使用者打完之后等的一样长，最多一秒），这期间显示加载中，别的标签页照常用；页面三秒没有反应，或者等了十秒，就直接离开
 - 服务器忙的时候，打字和移动光标的按键连续送给页面，不再每个都等页面答完上一个。以前打得快时，页面会越落越远，差到几秒
 
@@ -1913,7 +1931,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.13...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.14...HEAD
+[0.20.14]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.13...v0.20.14
 [0.20.13]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.12...v0.20.13
 [0.20.12]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.11...v0.20.12
 [0.20.11]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.10...v0.20.11
