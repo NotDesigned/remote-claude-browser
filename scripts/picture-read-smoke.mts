@@ -36,6 +36,8 @@ const HOLE_PX = 100;
 /** A hole for one frame is hardly seen. */
 const MOST_MS = 40;
 const FRAME_MS = 16;
+/** Fewer show nothing: a machine as slow as production's draws about ten in a second of these scenes. */
+const LEAST_FRAMES = 20;
 const { defaultBrowserType: _, ...PHONE } = devices["Pixel 7"]!;
 const DEVICES = {
   phone: PHONE,
@@ -205,7 +207,7 @@ async function read(device: keyof typeof DEVICES): Promise<string[]> {
         0,
       );
       const told = `${args.path}${args.wrapped ? ", wrapped" : ""}, ${device}, ${name}: ${Math.round(lasting)} ms with a hole in the text, the highest ${Math.max(...holes)} px, in ${frames.length} frames`;
-      const isRight = lasting <= MOST_MS && frames.length > 60;
+      const isRight = lasting <= MOST_MS && frames.length > LEAST_FRAMES;
       console.log(`${isRight ? "ok  " : "WRONG"} ${told}`);
       if (!isRight) wrong.push(told);
     }
