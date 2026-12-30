@@ -14,9 +14,11 @@
  * cannot be interrupted by voice then, but it no longer hears itself.
  */
 import {
+  PAUSE_PEAK,
   VOICE_SAMPLE_RATE,
   createVoiceQueue,
   decodeVoiceSamples,
+  type LoopbackState,
   type TabId,
 } from "@mirror/protocol";
 import { createMicrophone, type Recorder, type VoiceUp } from "./microphone";
@@ -119,6 +121,8 @@ function browserEnv(): VoiceEnv {
 
 interface Loopback {
   isUp(): boolean;
+  /** How far it came, for the gateway's log. */
+  state(): LoopbackState;
   close(): void;
 }
 
@@ -139,6 +143,7 @@ function startLoopback(
   let ready = false;
   let received: MediaStreamTrack | null = null;
   let connected = false;
+  const candidates = { sender: 0, receiver: 0 };
   const isUp = () => /^(connected|completed)$/.test(receiver.iceConnectionState);
   const settle = () => {
     if (closed || ready || received === null || !connected) return;
@@ -153,12 +158,32 @@ function startLoopback(
     receiver.close();
     onFail();
   };
-  sender.onicecandidate = (event) => {
-    if (event.candidate) void receiver.addIceCandidate(event.candidate).catch(() => undefined);
+  /**
+   * The addresses of one end go to the other, once that has the description they belong to: it refuses them
+   * before, and there are only one or two. Gives what to call then.
+   */
+  const introduce = (
+    end: keyof typeof candidates,
+    from: RTCPeerConnection,
+    to: RTCPeerConnection,
+  ) => {
+    const waiting: RTCIceCandidate[] = [];
+    let isKnown = false;
+    const give = (candidate: RTCIceCandidate) =>
+      void to.addIceCandidate(candidate).catch(() => undefined);
+    from.onicecandidate = ({ candidate }) => {
+      if (!candidate) return;
+      candidates[end] += 1;
+      if (isKnown) give(candidate);
+      else waiting.push(candidate);
+    };
+    return () => {
+      isKnown = true;
+      waiting.splice(0).forEach(give);
+    };
   };
-  receiver.onicecandidate = (event) => {
-    if (event.candidate) void sender.addIceCandidate(event.candidate).catch(() => undefined);
-  };
+  const senderIsKnown = introduce("sender", sender, receiver);
+  const receiverIsKnown = introduce("receiver", receiver, sender);
   receiver.ontrack = (event) => {
     received = event.track;
     settle();
@@ -175,12 +200,15 @@ function startLoopback(
     const offer = await sender.createOffer();
     await sender.setLocalDescription(offer);
     await receiver.setRemoteDescription(offer);
+    senderIsKnown();
     const answer = await receiver.createAnswer();
     await receiver.setLocalDescription(answer);
     await sender.setRemoteDescription(answer);
+    receiverIsKnown();
   })().catch(fail);
   return {
     isUp,
+    state: () => ({ ice: receiver.iceConnectionState, ...candidates }),
     close() {
       closed = true;
       sender.close();
@@ -201,10 +229,14 @@ export function createVoiceLink(
   let outbound: MediaStreamAudioDestinationNode | null = null;
   let routeNow: VoiceRoute = "pending";
   let loopback: Loopback | null = null;
+  /** Of the last that was given up. */
+  let loopbackEnded: LoopbackState | undefined;
   let loopbackTimer: ReturnType<typeof setTimeout> | null = null;
   let element: HTMLAudioElement | null = null;
   /** On the clock of `context`, and made with it. */
   let queue = createVoiceQueue(PLAY_LEAD_S, PLAY_MAX_LAG_S);
+  /** When the last of it that can be heard ends: the page sends the quiet around its sounds as well. */
+  let heardUntil = 0;
   let sessionTypeBefore: string | null = null;
   let clockTimer: ReturnType<typeof setTimeout> | null = null;
   /** Contexts thrown away in a row, as their clock stood. */
@@ -240,6 +272,7 @@ export function createVoiceLink(
   };
 
   const goDirect = () => {
+    loopbackEnded = loopback?.state() ?? loopbackEnded;
     closeLoopback();
     if (context === null) return;
     routeNow = "direct";
@@ -291,6 +324,7 @@ export function createVoiceLink(
     if (context === null) {
       context = env.createContext();
       queue = createVoiceQueue(PLAY_LEAD_S, PLAY_MAX_LAG_S);
+      heardUntil = 0;
       output = context.createGain();
       outbound = context.createMediaStreamDestination();
       output.connect(outbound);
@@ -309,8 +343,9 @@ export function createVoiceLink(
     routeNow !== "webrtc" &&
     context !== null &&
     // Nothing was played in one that is new, with its clock near 0.
-    queue.endsAt() > 0 &&
-    at < queue.endsAt() + HALF_DUPLEX_TAIL_S;
+    heardUntil > 0 &&
+    // What was late may have been given up since.
+    at < Math.min(heardUntil, queue.endsAt()) + HALF_DUPLEX_TAIL_S;
 
   const setSession = (type: string | null) => {
     const session = env.audioSession;
@@ -349,6 +384,7 @@ export function createVoiceLink(
       return within;
     },
     route: () => routeNow,
+    loopback: () => (routeNow === "webrtc" ? undefined : loopbackEnded),
     isHeld: holdMic,
     recorder: env.createRecorder,
     // Safari: a voice call's session, whose processing cancels what this device plays.
@@ -426,6 +462,7 @@ export function createVoiceLink(
         source.connect(output!);
         return source;
       });
+      if (samples.some((sample) => Math.abs(sample) >= PAUSE_PEAK)) heardUntil = queue.endsAt();
       watchClock();
     },
     setMic: microphone.set,

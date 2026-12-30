@@ -138,6 +138,14 @@ it("says how a capture of the microphone went, and nothing that is not of the ki
     "voice: client-1 microphone was on for 12 s, 140 frames, quiet, 3 held back, renewed 1×, " +
       "context running at 48000 Hz, sound by webrtc",
   );
+  const failed = { route: "direct", loopback: { ice: "checking", sender: 1, receiver: 0 } };
+  expect(micLine("client-1", { ...report, ...failed })).toMatch(
+    /sound by direct, WebRTC checking with 1 and 0 addresses$/,
+  );
+  const told = { ...failed, loopback: { ice: "my name", sender: "1", receiver: 1e99 } };
+  expect(micLine("client-1", { ...report, ...told })).toMatch(
+    /WebRTC \? with \? and \? addresses$/,
+  );
   const nothing = (is: string) =>
     `voice: client-1 microphone ${is} on for ? s, ? frames, ?, ? held back, renewed ?×, ` +
     "context ? at ? Hz, sound by ?";
