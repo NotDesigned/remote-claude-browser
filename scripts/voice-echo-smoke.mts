@@ -349,8 +349,11 @@ async function pageSounds(browser: Browser) {
   );
 }
 
-/** 3 s of sound while the page has no time for it for 300 ms at once, again and again. */
-const BUSY = { marks: 30, everyS: 0.1, forMs: 300 };
+/**
+ * 3 s of sound while the page has no time for it for 300 ms at once, again and again. Hardly a pause between the
+ * marks, or a piece that is lost could be one that nobody misses.
+ */
+const BUSY = { marks: 60, everyS: 0.05, forMs: 300 };
 
 /** What a busy page plays is sent whole and once, as the browser plays it whatever the page does. */
 async function busyPage(browser: Browser) {

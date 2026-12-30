@@ -10,22 +10,23 @@
 //   pnpm run test:voice-whole
 import assert from "node:assert/strict";
 import { chmod, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, request as forward } from "node:http";
 import { createRequire } from "node:module";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
 import { decodeVoiceSamples } from "../packages/protocol/src/index";
 import { chromePath } from "./lib/chrome.mjs";
-import { startE2EGateway } from "./lib/e2e-gateway.mts";
+import { freePort, startE2EGateway } from "./lib/e2e-gateway.mts";
 import { openViewer } from "./lib/viewer-page.mts";
 import * as Marks from "./lib/voice-marks.mts";
 import { delay, watchdog } from "./lib/wait.mts";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
 const timer = watchdog(150_000);
-const COUNT = 30;
-const EVERY_S = 0.1;
+/** Hardly a pause between them (each is 40 ms): one piece that is lost or sent twice, of 46 ms, is in a mark. */
+const COUNT = 60;
+const EVERY_S = 0.05;
 const LINK = { rttMs: 60, jitterMs: 6, stallRate: 0, lossRate: 0 };
 
 const esbuild = createRequire(resolve("packages/agent/package.json"))(
@@ -157,12 +158,42 @@ exec ${JSON.stringify(chromePath())} "$@" --mute-audio --no-proxy-server \\
 `,
 );
 await chmod(browser, 0o700);
+/** The gateway asks for no login here (MIRROR_E2E). This does in its place, of what is loaded: without it, off to /gate. */
+const port = await freePort();
+const front = createServer((request, response) => {
+  if (request.url!.startsWith("/assets/") && !request.headers.cookie?.includes("login=here"))
+    return response.writeHead(302, { location: "/gate" }).end();
+  const { url: path, method, headers } = request;
+  const asked = forward({ host: "127.0.0.1", port, path, method, headers }, (answer) => {
+    response.writeHead(answer.statusCode!, answer.headers);
+    answer.pipe(response);
+  });
+  asked.on("error", () => response.destroy());
+  request.pipe(asked);
+});
+front.on("upgrade", ({ method, url, rawHeaders }, socket) => {
+  const to = connect(port, "127.0.0.1");
+  const lines = rawHeaders.map((text, at) => text + (at % 2 === 0 ? ": " : "\r\n"));
+  to.write(`${method} ${url} HTTP/1.1\r\n${lines.join("")}\r\n`);
+  for (const [one, other] of [
+    [socket, to],
+    [to, socket],
+  ] as const)
+    one.on("error", () => other.destroy()).pipe(other);
+});
+await new Promise<void>((done) => front.listen(0, "127.0.0.1", done));
 const gateway = await startE2EGateway({
   scratch,
   password: "voice-whole-only",
   env: { MIRROR_START_URL: `${claude}/`, CHROME_PATH: browser },
+  port,
+  publicPort: (front.address() as AddressInfo).port,
 });
 await gateway.ready(60_000);
+const signedIn = {
+  ...gateway,
+  origin: `http://127.0.0.1:${(front.address() as AddressInfo).port}`,
+};
 
 const heardIn = (encoded: unknown) =>
   Marks.heardOrder(decodeVoiceSamples(String(encoded)), COUNT).join(" ");
@@ -170,7 +201,7 @@ const ALL = Array.from({ length: COUNT }, (_, id) => id).join(" ");
 
 async function talk(isBusy: boolean): Promise<string[]> {
   const viewer = await openViewer({
-    gateway,
+    gateway: signedIn,
     owner: `voice-${isBusy ? "busy" : "idle"}`,
     link: LINK,
     context: { viewport: { width: 1000, height: 700 }, permissions: ["microphone"] },
@@ -181,6 +212,7 @@ async function talk(isBusy: boolean): Promise<string[]> {
       content: `globalThis.__name = (fn) => fn; ${marks}; globalThis.Marks = Marks;`,
     });
     await page.addInitScript(device, { count: COUNT, everyS: EVERY_S });
+    await page.context().addCookies([{ name: "login", value: "here", url: signedIn.origin }]);
     await page.reload();
     await viewer.shows("voice");
     // As anybody would have: a browser lets a page make a sound only after that.
@@ -233,5 +265,6 @@ try {
   clearTimeout(timer);
   await gateway.stop();
   site.close();
+  front.close();
 }
 process.exit();
