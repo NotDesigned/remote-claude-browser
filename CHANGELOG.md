@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.20.15] - 2026-12-30
+
+### 新增
+
+无
+
+### 变更
+
 - 修复：手机上听写和语音对话时，你说的话不再因为网页放出听不见的声音而漏掉几秒。工作台没能用手机认得的方式播放声音时，会在放声音期间不收你的话；现在只有真的听得到声音时才这样，用上那种方式的机会也更多
 - 网关日志在工作台只能直接播放声音时，多记一句 WebRTC 走到了哪一步（状态和地址个数，不含地址）
 
@@ -1932,7 +1950,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.14...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.15...HEAD
+[0.20.15]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.14...v0.20.15
 [0.20.14]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.13...v0.20.14
 [0.20.13]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.12...v0.20.13
 [0.20.12]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.11...v0.20.12
