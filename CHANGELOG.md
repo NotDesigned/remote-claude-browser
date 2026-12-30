@@ -12,9 +12,27 @@
 
 ### 变更
 
+- 改进：录音和放声音分开进行。在 iPhone 上，原来录音程序跟不上时，放出来的声音可能也跟着断；现在录音不再牵连放声音
+- 修复：网络卡住一秒半左右之后，不再丢掉一小段声音（0.20.16 起）
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.20.16] - 2026-12-30
+
+### 新增
+
+无
+
+### 变更
+
 - 修复：手机网络不稳时，Claude 的声音不再断断续续。工作台多留一点缓冲（0.15 秒改为 0.3 秒），中途断过就自动再加长，最多 0.5 秒
 - 修复：蓝牙耳机一时没有送来声音、麦克风重新打开时，不再把正在放的声音一起掐断
-- 改进：录音和放声音分开进行。在 iPhone 上，原来录音程序跟不上时，放出来的声音可能也跟着断；现在录音不再牵连放声音
 
 ### 移除
 
@@ -1952,7 +1970,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.15...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.16...HEAD
+[0.20.16]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.15...v0.20.16
 [0.20.15]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.14...v0.20.15
 [0.20.14]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.13...v0.20.14
 [0.20.13]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.12...v0.20.13

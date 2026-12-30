@@ -32,7 +32,7 @@ import recorderScript from "./recorder.worklet.ts?worker&url";
 /** Sound starts this far ahead, to ride out uneven arrival. */
 const PLAY_LEAD_S = 0.3;
 /** Later than this and answering in time matters more than playing everything. */
-const PLAY_MAX_LAG_S = 2;
+const PLAY_MAX_LAG_S = 2.5;
 /** Without the WebRTC path by then, the sound plays through Web Audio directly. */
 const LOOPBACK_TIMEOUT_MS = 5_000;
 /** Direct playback holds the microphone back this long after the sound, for the room's tail. */
