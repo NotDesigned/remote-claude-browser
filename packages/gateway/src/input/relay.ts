@@ -5,8 +5,9 @@
  * Chromium takes a tab's mouse events in the order they are sent, and answers each once the page has
  * handled it. The next mouse event does not wait for that answer: on a busy page a press would
  * otherwise wait for the hover before it, and its release for the press. Nor does a wheel wait for the
- * wheel before it, whose answer comes three frames of the page later. Everything else does, and a
- * press after wheels waits for them all: it is meant for what they bring under it.
+ * wheel before it, whose answer comes three frames of the page later, or a letter for the letter before
+ * it: on a slow machine the page fell seconds behind the typing. Everything else does, and a press
+ * after wheels waits for them all: it is meant for what they bring under it.
  *
  * DOM pointer coordinates are resolved against the live recorder mirror. Each lookup waits for the
  * page's main thread, so a node of the top document is asked for its rect at once and only a node
@@ -36,6 +37,7 @@ import {
   type RectResult,
   type Up,
   type WheelPointResult,
+  isAckedInput,
 } from "@mirror/protocol";
 import { resolveNode, type FrameHop, type ResolveNodeDeps } from "../browser/resolvenode";
 import { withDeadline } from "../deadline";
@@ -63,6 +65,12 @@ const CARET_TAIL_TIMEOUT_MS = 1_000;
  * a busy page only holds up the input queued behind it.
  */
 const SCROLL_TIMEOUT_MS = 1_000;
+/** A page that handles no input for so long has stopped, and leaving it is what helps. */
+export const STALL_MS = 3_000;
+/** A site keeps what was typed (a draft) once its field is quiet: so long at most is left for that. */
+export const KEEPING_MS = 1_000;
+/** Nobody waits longer than this to leave a page that is ever so far behind, as after a key held down. */
+export const LEAVING_MS = 10_000;
 const IFRAME_EDGE_INSET_PX = 0.01;
 
 export interface InputRelayDeps {
@@ -167,6 +175,12 @@ export type InputRelay = ((viewerId: string, msg: InputMsg) => Promise<boolean>)
   valueStatusMessages(): Extract<Down, { t: "input-status" }>[];
   /** Runs `task` in the tab's queue, after the input queued before it and before any after. */
   enqueue(tabId: string, task: () => Promise<void>): void;
+  /**
+   * Resolves once the page has handled what may have changed a field so far, and had as much time after
+   * it as the person gave it (up to KEEPING_MS), or once it has handled none for STALL_MS, and after
+   * LEAVING_MS in any case. What ends the page is not to take away what was typed before that.
+   */
+  handled(tabId: string): Promise<void>;
 };
 
 /** Why a control's value was not taken, in words for the person. Never quotes page content. */
@@ -228,6 +242,11 @@ interface TabInput {
   queued: number;
   /** Inputs other than hovers that the page has not handled yet: any may move what is on it. */
   unsettled: number;
+  /** When the page last handled one. */
+  handledAt: number;
+  /** The newest that may change a field (isAckedInput): when it came, and once it is handled. */
+  cameAt: number;
+  taken?: Promise<unknown>;
   /** The newest input, once the page has handled it and those before it, and its kind. */
   handled?: Promise<unknown>;
   kind?: ReturnType<typeof kindOf>;
@@ -254,8 +273,18 @@ function merged(waiting: InputMsg, next: InputMsg): InputMsg | null {
 }
 
 const isHover = (msg: InputMsg) => msg.t === "ptr" && msg.kind === "move" && msg.buttons === 0;
-/** Inputs one after the other of the same such kind are sent without waiting for an answer. */
-const kindOf = (msg: InputMsg): "wheel" | "mouse" | undefined => {
+/** Keys that edit a text or move in it, beside those that type a character. */
+const EDITING_KEY = /^(?:Arrow(?:Left|Right|Up|Down)|Backspace|Delete|Home|End)$/;
+/**
+ * Inputs one after the other of the same such kind are sent without waiting for an answer. Any other key
+ * may take the focus to a frame that has a process of its own, where Chromium sends the next one only
+ * once the page has told it.
+ */
+const kindOf = (msg: InputMsg): "wheel" | "mouse" | "typing" | undefined => {
+  if (msg.t === "key") {
+    const plain = (msg.mods & (Mod.Ctrl | Mod.Meta | Mod.Alt)) === 0 && msg.caret === undefined;
+    return plain && ([...msg.key].length === 1 || EDITING_KEY.test(msg.key)) ? "typing" : undefined;
+  }
   if (msg.t !== "ptr") return undefined;
   if (msg.kind === "wheel") return "wheel";
   return msg.pointerType === "touch" ? undefined : "mouse";
@@ -281,6 +310,8 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
         rectFallbacks: 0,
         queued: 0,
         unsettled: 0,
+        cameAt: 0,
+        handledAt: 0,
         wheels: [],
       };
       tabs.set(tab, state);
@@ -379,6 +410,9 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       let outcome: InputOutcome = "refused";
       /** Chromium has it: what comes of it is the page's doing. */
       let given = false;
+      /** What Chromium was given before it is handled, so the page has come to this one. */
+      let isNext = false;
+      void Promise.resolve(before).then(() => (isNext = true));
       const give: CdpSend = (...command) => {
         given = true;
         return deps.send(...command);
@@ -387,7 +421,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
         if (allowed)
           outcome = await Promise.race([
             dispatch(viewerId, current, state, give, sent),
-            state.over.then((): InputOutcome => (given ? "done" : "refused")),
+            state.over.then((): InputOutcome => (given && isNext ? "done" : "refused")),
           ]);
         return outcome === "done";
       } finally {
@@ -401,14 +435,34 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     state.handled = result
       .catch(() => undefined)
       .then(() => {
-        if (settles) state.unsettled -= 1;
+        if (!settles) return;
+        state.unsettled -= 1;
+        state.handledAt = Date.now();
       });
+    if (isAckedInput(msg)) [state.cameAt, state.taken] = [Date.now(), state.handled];
     chain(msg.tab, turn);
     return result;
   }) as InputRelay;
   relay.enqueue = (tabId, task) => {
     const before = tabs.get(tabId)?.handled;
     chain(tabId, (tails.get(tabId) ?? Promise.resolve()).then(() => before).then(task));
+  };
+  relay.handled = async (tabId) => {
+    const state = tabs.get(tabId);
+    if (state?.taken === undefined) return;
+    const asked = Date.now();
+    const given = Math.min(asked - state.cameAt, KEEPING_MS);
+    let isDone = false;
+    const done = Promise.race([state.taken, state.over]).then(() => (isDone = true));
+    for (let before = -1; !isDone && state.handledAt !== before;) {
+      before = state.handledAt;
+      const left = Math.min(STALL_MS, asked + LEAVING_MS - Date.now());
+      if (left <= 0) return;
+      await withDeadline(done, left, "the page has stopped").catch(() => undefined);
+    }
+    const left = state.handledAt + given - Date.now();
+    if (isDone && tabs.get(tabId) === state && left > 0)
+      await new Promise((resolve) => setTimeout(resolve, left));
   };
   relay.resetTab = (tabId) => {
     const state = tabs.get(tabId);
@@ -532,9 +586,12 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
     switch (msg.t) {
       case "ptr":
         return dispatchPointer(viewerId, state, sessionId, msg, valid, give, sent);
-      case "key":
-        await dispatchKey(sessionId, msg, give);
+      case "key": {
+        const answer = dispatchKey(sessionId, msg, give);
+        sent();
+        await answer;
         return true;
+      }
       case "text": {
         // Chrome inserts text with line breaks as paragraphs and leaves the caret some lines
         // short of its end (a paste): the page's agent puts it back.

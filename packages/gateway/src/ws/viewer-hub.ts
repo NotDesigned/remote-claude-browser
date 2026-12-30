@@ -297,6 +297,10 @@ export function createViewerHub(deps: ViewerHubDeps) {
   }
 
   async function navigate(runtime: ClientRuntime, message: Extract<Up, { t: "nav" }>) {
+    // The page goes only once it has all that was typed, however far it is behind: the person saw that
+    // whole, and a site keeps a draft.
+    const leave = (go: () => Promise<void>) =>
+      runtime.navigation.leave(message.tab, runtime.input.handled(message.tab), go);
     const run = () => {
       switch (message.action) {
         case "newtab":
@@ -307,9 +311,14 @@ export function createViewerHub(deps: ViewerHubDeps) {
         case "ungroup":
           return runtime.browser.ungroup(message.tab);
         case "close":
-          return runtime.tabs.handle(message, async () => runtime.dialogs.onClose(message.tab));
+          // Not in the tabs' turn, where the other tabs would wait with it.
+          return leave(() =>
+            runtime.tabs.handle(message, async () => runtime.dialogs.onClose(message.tab)),
+          );
         default:
-          return runtime.dialogs.leave(message.tab, () => runtime.navigation.handle(message));
+          return leave(() =>
+            runtime.dialogs.leave(message.tab, () => runtime.navigation.handle(message)),
+          );
       }
     };
     // An address that does not load is an ordinary outcome, shown as a failed page, and so is a page

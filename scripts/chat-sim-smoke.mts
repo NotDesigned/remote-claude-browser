@@ -806,6 +806,28 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       await holds(`${lines.join("\n")} goes on`);
       await send(`${lines.join("\n")} goes on`);
     },
+    /** Reloaded while the page is still far behind what is in the field here: it keeps the whole draft. */
+    async behind() {
+      const line = "kept though the page is busy";
+      await toField();
+      await remote(`void addEventListener("input", () => {
+        for (const until = performance.now() + 100; performance.now() < until; );
+      })`);
+      const why = "the page is busy";
+      await allow({ why, texts: asTyped(line) }, async () => {
+        await type(line, 15);
+        await delay(1_000);
+      });
+      problems.push(...(await faults()));
+      await person.reload();
+      await begin();
+      await holds(line);
+      await toField();
+      await keyboard.press("Control+End");
+      await type(".");
+      await wait();
+      await send(`${line}.`);
+    },
   };
 
   try {

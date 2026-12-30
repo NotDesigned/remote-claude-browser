@@ -89,18 +89,20 @@ export async function openSim(
   );
   const remote = (expression: string) => viewer.remote(tab!, expression);
   /** Goes where this leads, until the site is there, and its copy in place of the one that was. */
-  const load = async (way: string) => {
+  const load = async (go: () => Promise<unknown>) => {
     const copy = viewer.mirror.locator("html");
     if (!picture) await copy.evaluate((root) => void (root.dataset.was = ""));
-    await remote(`void (window.sim = undefined, ${way})`);
-    const isThere = async () => (await remote("window.sim !== undefined")) || undefined;
+    await remote("void (window.isBefore = true)");
+    await go();
+    const isThere = async () => (await remote("!window.isBefore && !!window.sim")) || undefined;
     await waitFor("the site", isThere, { timeoutMs: 20_000, pollMs: 50 });
     // Nobody presses in a page before they see it: a press goes to the field that is seen, of the page before.
     if (picture) return await delay(link.rttMs + 100);
     await viewer.mirror.locator("html:not([data-was]) #composer").waitFor({ timeout: 20_000 });
     await viewer.shows((await remote("document.documentElement.dataset.page")) as string);
   };
-  const visit = (address: string) => load(`location.href = ${JSON.stringify(address)}`);
+  const visit = (address: string) =>
+    load(() => remote(`void (location.href = ${JSON.stringify(address)})`));
   const { keyboard } = viewer.page;
   const canvas = viewer.page.locator("canvas.px-canvas").first();
   if (picture) {
@@ -145,7 +147,9 @@ export async function openSim(
     /** The value of an expression in the page. */
     remote,
     visit,
-    reload: () => load("location.reload()"),
+    /** By the button for it. */
+    reload: () =>
+      load(() => viewer.page.getByLabel("Reload", { exact: true }).dispatchEvent("click")),
     press,
     /** Into the field, whose text may be higher than the box that it scrolls in. */
     toField: () => press(".window"),

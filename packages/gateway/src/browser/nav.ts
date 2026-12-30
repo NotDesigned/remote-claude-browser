@@ -32,6 +32,9 @@ interface FrameTreeResult {
   frameTree?: { frame?: { id?: unknown; url?: unknown; urlFragment?: unknown } };
 }
 
+/** What takes no longer than this needs no sign that it is under way. */
+const SOON_MS = 200;
+
 interface PageState {
   target: TargetRef;
   mainFrameId: string;
@@ -52,6 +55,11 @@ interface PageState {
 
 export interface NavigationController {
   handle(msg: NavMsg): Promise<void>;
+  /**
+   * Leaves a page, or closes it, with `go` once it is `ready` to be left. Until then it shows as loading,
+   * unless that is at once: the press would seem to have done nothing.
+   */
+  leave(tab: string, ready: Promise<void>, go: () => Promise<void>): Promise<void>;
   /** Where each page is, as a newly connected viewer needs it: it heard none of what was told. */
   states(): ChromeMsg[];
   dispose(): void;
@@ -313,6 +321,25 @@ export function createNavigationController(
   const handle = createNavHandler(browser.send, (tabId) => pagesByTab.get(tabId)?.target.sessionId);
   return {
     handle,
+    async leave(tab, ready, go) {
+      const state = pagesByTab.get(tab);
+      if (state === undefined) return ready.then(go);
+      const { begun } = state;
+      let isSaid = false;
+      const timer = setTimeout(() => {
+        isSaid = true;
+        if (!disposed) emit({ ...messageOf(state), loading: true });
+      }, SOON_MS);
+      try {
+        await ready;
+        clearTimeout(timer);
+        await go();
+      } finally {
+        clearTimeout(timer);
+        // Nothing came of it, as with no earlier page to go back to: otherwise the next page says more.
+        if (isSaid && pagesByTab.get(tab) === state && state.begun === begun) emitState(state);
+      }
+    },
     states: () => [...pagesByTab.values()].filter(({ url }) => url !== "").map(messageOf),
     dispose() {
       if (disposed) return;
