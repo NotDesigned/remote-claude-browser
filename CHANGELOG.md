@@ -22,6 +22,24 @@
 
 无
 
+## [0.20.13] - 2026-12-30
+
+### 新增
+
+无
+
+### 变更
+
+- 修复：0.20.12 里麦克风录不到任何声音，请跳过那个版本。工作台启动后禁止自己再加载脚本，新的录音程序也被挡在外面；现在只放行这一个文件
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
 ## [0.20.12] - 2026-12-30
 
 ### 新增
@@ -1894,7 +1912,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.12...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.13...HEAD
+[0.20.13]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.12...v0.20.13
 [0.20.12]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.11...v0.20.12
 [0.20.11]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.10...v0.20.11
 [0.20.10]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.9...v0.20.10
