@@ -3406,6 +3406,24 @@ describe("hybrid input: editing hosts", () => {
     }
   });
 
+  it("types on in the field that the page has cleared, also where its answer to the first Enter is behind that", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("one");
+    t.settle("one");
+    pressEnter(t);
+    expect(t.read().text).toBe("one");
+    t.set("");
+    t.hybrid.replayApplied();
+    t.type("f");
+    expect(t.read().text).toBe("f");
+    t.settle("f");
+    t.set("f");
+    t.hybrid.patched();
+    t.type("g");
+    expect(t.read().text).toBe("fg");
+  });
+
   it("holds an edit of a text that a button may have sent as long after the page's answer as that may clear it", () => {
     const t = setup({ editable: true });
     t.focus();

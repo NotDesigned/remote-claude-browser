@@ -154,6 +154,8 @@ interface Mirror {
   counters: { editableResyncs: number; bytesUp: number; bytesDown: number; views: number };
   /** Holds the viewer's input at the gateway (nothing reaches the page) until called with false. */
   hold(on: boolean): void;
+  /** And what it answers to input (`input-ack`) stays there. */
+  holdAnswers(on: boolean): void;
   /** Every input message the viewer sent, in order. */
   sentInput: Up[];
   /** Has the page take a whole snapshot, as a viewport change does: the replay is rebuilt. */
@@ -249,6 +251,12 @@ async function run(
     held = null;
     for (const message of messages) void relay("viewer", message);
   };
+  let heldAnswers: Array<() => void> | null = null;
+  const holdAnswers = (on: boolean) => {
+    const late = heldAnswers ?? [];
+    heldAnswers = on ? late : null;
+    if (!on) for (const send of late) send();
+  };
   const onConnection = (raw: any) => {
     const slow = slowSocket(raw, link);
     const socket: SlowSocket = {
@@ -271,7 +279,10 @@ async function run(
     );
     const entry = { raw, slow: socket, conn };
     sockets.add(entry);
-    acks.route("viewer", (down) => socket.send(JSON.stringify(down)));
+    acks.route("viewer", (down) => {
+      if (heldAnswers === null) socket.send(JSON.stringify(down));
+      else heldAnswers.push(() => socket.send(JSON.stringify(down)));
+    });
     raw.on("close", () => {
       open = false;
       conn.dispose();
@@ -395,6 +406,7 @@ async function run(
       acks,
       counters,
       hold,
+      holdAnswers,
       sentInput,
       resnapshot: () => hub.requestSnapshot("viewport"),
       watch,
@@ -569,7 +581,7 @@ const DRAFT = "a draft from before";
 
 /** Several messages in a row, typing on straight after each send; both sides show each of them. */
 async function rounds(mirror: Mirror): Promise<void> {
-  const { label, page, remote, mirrored, type, compose, hold } = mirror;
+  const { label, softKeyboard, page, remote, mirrored, type, compose, hold, holdAnswers } = mirror;
   // null: Shift+Enter; "\b": Backspace.
   const rounds: Array<{ parts: Array<string | [string, string] | null>; expected: string }> = [
     { parts: ["first message goes out once"], expected: "first message goes out once" },
@@ -583,6 +595,8 @@ async function rounds(mirror: Mirror): Promise<void> {
   // First the draft that was there before the copy was made: its nodes here are the page's own, and
   // gone from here by the time the page takes them out and shows the message, which is one change.
   const expected = [DRAFT];
+  // Its answer to the first Enter can be behind that change: only the field here tells what that did.
+  if (!softKeyboard) holdAnswers(true);
   await page.keyboard.press("Enter");
   await page.waitForTimeout(600);
   // A round trip before the page takes its placeholder away, none stands under what was typed.
@@ -600,6 +614,12 @@ async function rounds(mirror: Mirror): Promise<void> {
   hold(true);
   await type("f");
   assert.equal(await placeholder(), "none", `${label}: the placeholder stands with what was typed`);
+  assert.equal(
+    await mirrored.locator("#composer").textContent(),
+    "f",
+    `${label}: the text is back`,
+  );
+  holdAnswers(false);
   await page.keyboard.press("Backspace");
   assert.notEqual(await placeholder(), "none", `${label}: an empty composer has no placeholder`);
   hold(false);

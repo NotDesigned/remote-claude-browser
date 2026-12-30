@@ -521,9 +521,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       const { anchor, head } = session.field.read();
       if (isEdit || Math.min(anchor, head) < m.local.length) keepsText(m);
     } else if (m?.isNew && !m.isKept && m.shown.did === "kept" && !session.composing) {
-      // A line broken, as a sent text in sight for a round trip more is less than one lost.
-      const broke = m.guesses.find(({ did }) => did === "broke");
-      if (broke) m.late = broke;
+      // A line broken, as a sent text in sight for a round trip more is less than one lost. But where the page
+      // has cleared the field, that is known, though its answer to the Enter comes behind it.
+      const goes = session.field.text() === "" ? "sent" : "broke";
+      const guess = m.guesses.find(({ did }) => did === goes);
+      if (guess) m.late = guess;
     }
     return showLate(session);
   };
