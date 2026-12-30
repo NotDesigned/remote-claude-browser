@@ -361,7 +361,7 @@ export function* buildLive(options: BuildLiveOptions): Generator<void, BuildResu
       root: mount,
       liveMode: true,
       blockClass: MIRROR_RECORD_CLASSES.blockClass,
-      // main.tsx installs script-src 'none' before any replay frame is created. This
+      // main.tsx forbids all scripts but one of our own before any replay frame is created. This
       // rrweb option enables WebKit input callbacks in that CSP-protected document.
       UNSAFE_replayCanvas: true,
       mouseTail: false,

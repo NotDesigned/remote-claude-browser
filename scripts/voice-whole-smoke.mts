@@ -1,0 +1,237 @@
+// Voice the whole way, both ways at once: what the page plays is what the person hears, and what the person says
+// is what the page hears. Every mark (lib/voice-marks.mts) that goes in at one end comes out at the other, once
+// and in its order, whatever is between them, which this test does not need to know: a page as claude.ai for the
+// recorder, a real gateway, and the workbench as the gateway serves it, with its login's cookies and its rules for
+// what may be loaded. The first time everything is idle, the second time the page and the workbench are busy.
+//
+// voice-echo-smoke.mts looks at the parts by themselves. They were all right in 0.20.12, and nobody was heard:
+// the workbench forbids itself any script that comes later, the recorder's as well.
+//
+//   pnpm run test:voice-whole
+import assert from "node:assert/strict";
+import { chmod, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
+import { join, resolve } from "node:path";
+import { ScratchDirectory } from "../packages/gateway/src/browser/scratch-directory.test-util";
+import { decodeVoiceSamples } from "../packages/protocol/src/index";
+import { chromePath } from "./lib/chrome.mjs";
+import { startE2EGateway } from "./lib/e2e-gateway.mts";
+import { openViewer } from "./lib/viewer-page.mts";
+import * as Marks from "./lib/voice-marks.mts";
+import { delay, watchdog } from "./lib/wait.mts";
+
+if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
+const timer = watchdog(150_000);
+const COUNT = 30;
+const EVERY_S = 0.1;
+const LINK = { rttMs: 60, jitterMs: 6, stallRate: 0, lossRate: 0 };
+
+const esbuild = createRequire(resolve("packages/agent/package.json"))(
+  "esbuild",
+) as typeof import("esbuild");
+const bundled = await esbuild.build({
+  stdin: {
+    contents: `export * from ${JSON.stringify(resolve("scripts/lib/voice-marks.mts"))};`,
+    resolveDir: resolve("."),
+    loader: "ts",
+  },
+  bundle: true,
+  format: "iife",
+  globalName: "Marks",
+  write: false,
+  target: "es2022",
+});
+const marks = bundled.outputFiles[0]!.text;
+
+/** Claude's page: it plays the marks, and records what its microphone hears. */
+const PAGE = `<!doctype html><html data-page="voice"><meta charset="utf-8"><title>Voice</title><p>Voice</p>
+<script>${marks}</script>
+<script>
+  let on, heard;
+  window.start = async () => {
+    on = new AudioContext();
+    const given = await navigator.mediaDevices.getUserMedia({ audio: true });
+    heard = Marks.recordWhole(given.getAudioTracks()[0]);
+  };
+  window.speak = () => {
+    const source = on.createBufferSource();
+    const sound = Marks.marks(${COUNT}, ${EVERY_S});
+    source.buffer = on.createBuffer(1, sound.length, 24000);
+    source.buffer.copyToChannel(sound, 0);
+    const stream = on.createMediaStreamDestination();
+    source.connect(stream);
+    const element = new Audio();
+    element.srcObject = stream.stream;
+    void element.play();
+    source.start(on.currentTime + 0.3);
+  };
+  window.said = () => heard();
+</script></html>`;
+
+/** The person's device: its microphone gives the marks once they speak; what it plays is recorded. */
+function device({ count, everyS }: { count: number; everyS: number }) {
+  if (window !== top) return;
+  const { recordSpeaker, recordWhole, marks } = Marks;
+  const whole = recordSpeaker(recordWhole);
+  let microphone: MediaStreamAudioDestinationNode | undefined;
+  const get = () => {
+    microphone ??= new AudioContext().createMediaStreamDestination();
+    return microphone;
+  };
+  MediaDevices.prototype.getUserMedia = async () => {
+    await (get().context as AudioContext).resume();
+    return get().stream.clone();
+  };
+  Object.assign(window, {
+    person: {
+      speak() {
+        const { context } = get();
+        const source = context.createBufferSource();
+        const sound = marks(count, everyS);
+        source.buffer = context.createBuffer(1, sound.length, 24_000);
+        source.buffer.copyToChannel(sound, 0);
+        source.connect(get());
+        source.start(context.currentTime + 0.3);
+      },
+      heard: whole,
+    },
+  });
+}
+
+/** The recorder's file is let through; whatever else is tried, in the workbench or in its copy of a page, is not. */
+async function othersAreRefused(): Promise<string[]> {
+  const ran: string[] = [];
+  const copy = document.querySelector<HTMLIFrameElement>("#mirror-host iframe")!.contentDocument!;
+  const own = document.querySelector<HTMLScriptElement>("script[src]")!.src;
+  Object.assign(window, { ran });
+  for (const [where, within] of [
+    ["the workbench", document],
+    ["the copy of a page", copy],
+  ] as const) {
+    const inline = within.createElement("script");
+    inline.textContent = `top.ran.push("inline, in ${where}")`;
+    within.body.append(inline);
+    const file = within.createElement("script");
+    file.src = `${own}?again`;
+    file.onload = () => ran.push(`another file of ours, in ${where}`);
+    within.body.append(file);
+    const handler = within.createElement("i");
+    handler.setAttribute("onclick", `top.ran.push("a handler, in ${where}")`);
+    within.body.append(handler);
+    handler.click();
+  }
+  const { audioWorklet } = new AudioContext();
+  await audioWorklet.addModule(own).then(
+    () => ran.push("another file as a worklet"),
+    () => undefined,
+  );
+  await new Promise((done) => setTimeout(done, 500));
+  return ran;
+}
+
+/** Nothing else gets a turn for so long at once, again and again. */
+const BUSY = `void (() => {
+  const until = performance.now() + ${COUNT * EVERY_S * 1_000 + 600};
+  const turn = () => {
+    for (const end = performance.now() + 250; performance.now() < end;);
+    if (performance.now() < until) setTimeout(turn, 20);
+  };
+  turn();
+})()`;
+
+const scratch = await ScratchDirectory.make("voice-whole");
+const site = createServer((_, response) =>
+  response.writeHead(200, { "content-type": "text/html" }).end(PAGE),
+);
+await new Promise<void>((done) => site.listen(0, "127.0.0.1", done));
+const claude = `http://claude.ai:${(site.address() as AddressInfo).port}`;
+// The recorder's voice is for claude.ai alone: for this browser that is the page above.
+const browser = join(scratch.path, "chrome");
+await writeFile(
+  browser,
+  `#!/bin/bash
+exec ${JSON.stringify(chromePath())} "$@" --mute-audio --no-proxy-server \\
+  "--host-resolver-rules=MAP claude.ai 127.0.0.1" "--unsafely-treat-insecure-origin-as-secure=${claude}"
+`,
+);
+await chmod(browser, 0o700);
+const gateway = await startE2EGateway({
+  scratch,
+  password: "voice-whole-only",
+  env: { MIRROR_START_URL: `${claude}/`, CHROME_PATH: browser },
+});
+await gateway.ready(60_000);
+
+const heardIn = (encoded: unknown) =>
+  Marks.heardOrder(decodeVoiceSamples(String(encoded)), COUNT).join(" ");
+const ALL = Array.from({ length: COUNT }, (_, id) => id).join(" ");
+
+async function talk(isBusy: boolean): Promise<string[]> {
+  const viewer = await openViewer({
+    gateway,
+    owner: `voice-${isBusy ? "busy" : "idle"}`,
+    link: LINK,
+    context: { viewport: { width: 1000, height: 700 }, permissions: ["microphone"] },
+  });
+  try {
+    const { page } = viewer;
+    await page.addInitScript({
+      content: `globalThis.__name = (fn) => fn; ${marks}; globalThis.Marks = Marks;`,
+    });
+    await page.addInitScript(device, { count: COUNT, everyS: EVERY_S });
+    await page.reload();
+    await viewer.shows("voice");
+    // As anybody would have: a browser lets a page make a sound only after that.
+    await page.mouse.click(500, 400);
+    await delay(500);
+    assert.deepEqual(
+      await page.evaluate(othersAreRefused),
+      [],
+      "a script that the page must not load ran",
+    );
+    const [tab] = await viewer.tabs();
+    await viewer.remote(tab!, "window.start().then(() => 'on')");
+    await delay(1_500);
+    if (isBusy) await Promise.all([page.evaluate(BUSY), viewer.remote(tab!, BUSY)]);
+    await Promise.all([
+      page.evaluate("person.speak()"),
+      viewer.remote(tab!, "void window.speak()"),
+    ]);
+    await delay(COUNT * EVERY_S * 1_000 + 3_000);
+    const said = heardIn(await viewer.remote(tab!, "window.said()"));
+    const heard = heardIn(await page.evaluate("person.heard()"));
+    const wrong: string[] = [];
+    for (const [what, got] of [
+      ["the page hears of the person", said],
+      ["the person hears of the page", heard],
+    ] as const) {
+      console.log(
+        `${got === ALL ? "ok   " : "WRONG"} ${isBusy ? "busy" : "idle"}, ${what}: ${got || "nothing"}`,
+      );
+      if (got !== ALL) wrong.push(what);
+    }
+    return wrong;
+  } finally {
+    await viewer.close();
+  }
+}
+
+try {
+  const wrong = [...(await talk(false)), ...(await talk(true))];
+  if (wrong.length > 0)
+    console.log(
+      gateway
+        .logs()
+        .split("\n")
+        .filter((line) => line.startsWith("voice:"))
+        .join("\n"),
+    );
+  assert.deepEqual(wrong, []);
+} finally {
+  clearTimeout(timer);
+  await gateway.stop();
+  site.close();
+}
+process.exit();

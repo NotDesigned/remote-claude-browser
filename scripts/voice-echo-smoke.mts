@@ -44,15 +44,16 @@ import * as Marks from "./lib/voice-marks.mts";
 const require = createRequire(resolve("packages/agent/package.json"));
 const esbuild = require("esbuild") as typeof import("esbuild");
 
-/** What Vite makes of `?worker&url`: the script by itself, at an address. */
+/** What Vite makes of `?worker&url`: the script by itself, at an address, where the server below has it. */
+const worklet = { script: "" };
 const workletAsAddress: import("esbuild").Plugin = {
   name: "worklet",
   setup(build) {
     build.onLoad({ filter: /\.worklet\.ts$/ }, async ({ path, suffix }) => {
       if (suffix !== "?worker&url") return null;
       const { outputFiles } = await esbuild.build({ entryPoints: [path], write: false });
-      const address = `data:text/javascript,${encodeURIComponent(outputFiles[0]!.text)}`;
-      return { contents: `export default ${JSON.stringify(address)}`, loader: "js" };
+      worklet.script = outputFiles[0]!.text;
+      return { contents: `export default "/recorder.js"`, loader: "js" };
     });
   },
 };
@@ -82,6 +83,10 @@ const scripts = {
 
 const server = createServer((request, response) => {
   const name = request.url?.slice(1) ?? "";
+  if (name === "recorder.js") {
+    response.writeHead(200, { "content-type": "text/javascript" }).end(worklet.script);
+    return;
+  }
   if (name === "agent.js" || name === "viewer.js" || name === "marks.js") {
     response.writeHead(200, { "content-type": "text/javascript" });
     response.end(scripts[name.slice(0, -3) as keyof typeof scripts]);
@@ -103,6 +108,14 @@ async function load(page: Page, ...names: string[]) {
   // tsx keeps function names with a helper the page does not have.
   await page.evaluate("globalThis.__name = (fn) => fn");
   for (const name of names) await page.addScriptTag({ url: `${origin}/${name}` });
+  // As the workbench does (viewer/src/main.tsx): from here on no script is loaded but the recorder's.
+  if (names.includes("viewer.js"))
+    await page.evaluate(() => {
+      const policy = document.createElement("meta");
+      policy.httpEquiv = "Content-Security-Policy";
+      policy.content = `script-src ${(window as any).ViewerVoice.RECORDER_ADDRESS}`;
+      document.head.append(policy);
+    });
 }
 
 /** The device's answer is a tone of 440 Hz, made in the page, a moment after it is asked. */

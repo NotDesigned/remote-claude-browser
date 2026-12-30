@@ -67,6 +67,11 @@ type AudioSession = { type: string; state?: string } & Partial<
   Pick<EventTarget, "addEventListener" | "removeEventListener">
 >;
 
+/** The one script that the page may load once it runs (main.tsx). */
+export const RECORDER_ADDRESS = ((at) => at.origin + at.pathname)(
+  new URL(recorderScript, globalThis.location?.href ?? "http://localhost"),
+);
+
 /** For each context, once its script is there: that is loaded as the context is made, before anybody speaks. */
 const recorderScripts = new WeakMap<AudioContext, Promise<void>>();
 const loadRecorder = async (context: AudioContext): Promise<void> => {
