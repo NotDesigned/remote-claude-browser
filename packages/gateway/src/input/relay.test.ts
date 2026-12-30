@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentLink, CdpSend } from "../types";
 import {
   KEEPING_MS,
+  LEAVING_MS,
   STALL_MS,
   createInputRelay,
   valueFailureReason,
@@ -283,6 +284,27 @@ describe("InputRelay acknowledgement hooks", () => {
       expect(isOver()).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(isOver()).toBe(true);
+    });
+
+    it("waits so long at most for a page that is ever so far behind, as after a key held down", async () => {
+      const { answers, isOver } = await typed(Array.from({ length: 100 }, () => "Backspace"));
+      for (let ms = 0; ms < LEAVING_MS; ms += 500) {
+        expect(isOver()).toBe(false);
+        answers[ms / 500]!();
+        await vi.advanceTimersByTimeAsync(500);
+      }
+      expect(isOver()).toBe(true);
+    });
+
+    it("does not wait for a wheel, which changes no field", async () => {
+      const h = harness({ cdpAnswer: () => new Promise(() => {}) });
+      void h.relay("driver", { ...pointer("wheel"), nodeId: -1, dx: 0, dy: 100 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.cdp).toHaveLength(1);
+      let isOver = false;
+      void h.relay.handled("tab-1").then(() => (isOver = true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(isOver).toBe(true);
     });
 
     it("does not wait for what is typed after, for a page that is gone, or where nothing was", async () => {

@@ -814,7 +814,7 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
         for (const until = performance.now() + 100; performance.now() < until; );
       })`);
       const why = "the page is busy";
-      await allow({ why, texts: asTyped(line), isBehind: true }, async () => {
+      await allow({ why, texts: asTyped(line) }, async () => {
         await type(line, 15);
         await delay(1_000);
       });

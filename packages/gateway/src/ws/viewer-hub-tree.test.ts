@@ -163,7 +163,10 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
     browser: { ownsTarget: (tab: string) => hubs.some((hub) => hub.tabId === tab) },
     recovery: { isBlocked: () => false, status: () => [] },
     dialogs: { waits: () => false },
-    navigation: { states: () => [] },
+    navigation: {
+      states: () => [],
+      leave: (_tab: string, ready: Promise<void>, go: () => Promise<void>) => ready.then(go),
+    },
     viewport: {
       gate: { inheritAgreement: () => true },
       handle: () => undefined,
@@ -175,7 +178,11 @@ async function harness(liveTree: LiveTreeOptions | false = TREE): Promise<Harnes
         typed.push(message);
         acks.noteDispatched(id, message, "done");
       },
-      { valueStatusMessages: () => [], viewerLeft: () => undefined },
+      {
+        valueStatusMessages: () => [],
+        viewerLeft: () => undefined,
+        handled: async () => undefined,
+      },
     ),
     acks,
     pixels: {

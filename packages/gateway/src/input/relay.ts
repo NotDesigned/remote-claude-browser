@@ -37,6 +37,7 @@ import {
   type RectResult,
   type Up,
   type WheelPointResult,
+  isAckedInput,
 } from "@mirror/protocol";
 import { resolveNode, type FrameHop, type ResolveNodeDeps } from "../browser/resolvenode";
 import { withDeadline } from "../deadline";
@@ -68,6 +69,8 @@ const SCROLL_TIMEOUT_MS = 1_000;
 export const STALL_MS = 3_000;
 /** A site keeps what was typed (a draft) once its field is quiet: so long at most is left for that. */
 export const KEEPING_MS = 1_000;
+/** Nobody waits longer than this to leave a page that is ever so far behind, as after a key held down. */
+export const LEAVING_MS = 10_000;
 const IFRAME_EDGE_INSET_PX = 0.01;
 
 export interface InputRelayDeps {
@@ -173,9 +176,9 @@ export type InputRelay = ((viewerId: string, msg: InputMsg) => Promise<boolean>)
   /** Runs `task` in the tab's queue, after the input queued before it and before any after. */
   enqueue(tabId: string, task: () => Promise<void>): void;
   /**
-   * Resolves once the page has handled the tab's input so far, and had as much time after it as the
-   * person gave it (up to KEEPING_MS), or once it has handled none for STALL_MS. What ends the page is
-   * not to take away what was typed before that.
+   * Resolves once the page has handled what may have changed a field so far, and had as much time after
+   * it as the person gave it (up to KEEPING_MS), or once it has handled none for STALL_MS, and after
+   * LEAVING_MS in any case. What ends the page is not to take away what was typed before that.
    */
   handled(tabId: string): Promise<void>;
 };
@@ -239,9 +242,11 @@ interface TabInput {
   queued: number;
   /** Inputs other than hovers that the page has not handled yet: any may move what is on it. */
   unsettled: number;
-  /** When the newest of those came, and when the page last handled one. */
-  cameAt: number;
+  /** When the page last handled one. */
   handledAt: number;
+  /** The newest that may change a field (isAckedInput): when it came, and once it is handled. */
+  cameAt: number;
+  taken?: Promise<unknown>;
   /** The newest input, once the page has handled it and those before it, and its kind. */
   handled?: Promise<unknown>;
   kind?: ReturnType<typeof kindOf>;
@@ -386,10 +391,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
       askAhead(state, msg);
     }
     const settles = !isHover(msg);
-    if (settles) {
-      state.unsettled += 1;
-      state.cameAt = Date.now();
-    }
+    if (settles) state.unsettled += 1;
     let move: TabInput["waiting"];
     const before = state.handled;
     const kind = kindOf(msg);
@@ -437,6 +439,7 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
         state.unsettled -= 1;
         state.handledAt = Date.now();
       });
+    if (isAckedInput(msg)) [state.cameAt, state.taken] = [Date.now(), state.handled];
     chain(msg.tab, turn);
     return result;
   }) as InputRelay;
@@ -446,13 +449,16 @@ export function createInputRelay(deps: InputRelayDeps): InputRelay {
   };
   relay.handled = async (tabId) => {
     const state = tabs.get(tabId);
-    if (state?.handled === undefined) return;
-    const given = Math.min(Date.now() - state.cameAt, KEEPING_MS);
+    if (state?.taken === undefined) return;
+    const asked = Date.now();
+    const given = Math.min(asked - state.cameAt, KEEPING_MS);
     let isDone = false;
-    const done = Promise.race([state.handled, state.over]).then(() => (isDone = true));
+    const done = Promise.race([state.taken, state.over]).then(() => (isDone = true));
     for (let before = -1; !isDone && state.handledAt !== before;) {
       before = state.handledAt;
-      await withDeadline(done, STALL_MS, "the page has stopped").catch(() => undefined);
+      const left = Math.min(STALL_MS, asked + LEAVING_MS - Date.now());
+      if (left <= 0) return;
+      await withDeadline(done, left, "the page has stopped").catch(() => undefined);
     }
     const left = state.handledAt + given - Date.now();
     if (isDone && tabs.get(tabId) === state && left > 0)

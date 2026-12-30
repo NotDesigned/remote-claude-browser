@@ -353,6 +353,31 @@ describe("createNavigationController", () => {
     controller.dispose();
   });
 
+  it("shows a page that is still to take what was typed as loading, until it is left or stays", async () => {
+    const browser = new MockBrowser();
+    const messages: ChromeMsg[] = [];
+    const controller = createNavigationController(browser, (message) => messages.push(message));
+    browser.attach({ targetId: "tab-1", sessionId: "session-1", type: "page" });
+    await waitForMessages(messages, 1);
+    const steps: string[] = [];
+    const leave = (ready: Promise<void>) =>
+      controller.leave("tab-1", ready, async () => void steps.push("went"));
+    // At once: nothing to say.
+    await leave(Promise.resolve());
+    expect([steps, messages.length]).toEqual([["went"], 1]);
+    let ready!: () => void;
+    const left = leave(new Promise((resolve) => (ready = resolve)));
+    await waitForMessages(messages, 2);
+    expect(messages.at(-1)).toMatchObject({ url: "https://example.test/a", loading: true });
+    expect(steps).toEqual(["went"]);
+    ready();
+    await left;
+    // Nothing came of it.
+    expect(steps).toEqual(["went", "went"]);
+    expect(messages.at(-1)).toMatchObject({ url: "https://example.test/a", loading: false });
+    controller.dispose();
+  });
+
   it("shows the page the tab still has when nothing came of a navigation", async () => {
     const browser = new MockBrowser();
     const messages: ChromeMsg[] = [];

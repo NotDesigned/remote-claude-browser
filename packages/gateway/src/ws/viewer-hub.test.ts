@@ -100,9 +100,13 @@ async function oneSession(
       ...own.tabs,
     },
     recovery: { status: () => [], ...own.recovery },
-    navigation: { states: () => [ON_ITS_WAY], ...own.navigation },
+    navigation: {
+      states: () => [ON_ITS_WAY],
+      leave: (_tab: string, ready: Promise<void>, go: () => Promise<void>) => ready.then(go),
+      ...own.navigation,
+    },
     viewport: { removeViewer: () => undefined, handle: () => undefined },
-    input: { valueStatusMessages: () => [], ...own.input },
+    input: { valueStatusMessages: () => [], handled: async () => undefined, ...own.input },
     acks: { greet: () => ({}) },
     pixels: { modeFor: () => "dom", seenChanged: () => undefined, ...own.pixels },
     account: { identity: { screen: undefined } },
@@ -329,11 +333,13 @@ it("takes the mode chosen in a tab that has just closed for the tab that is next
 
 it("leaves a page, or closes it, only once that has what was typed", async () => {
   const steps: string[] = [];
+  let turn = Promise.resolve();
   let hasAll!: () => void;
   const { connect, close } = await oneSession(() => ({}), {
     browser: { ownsTarget: () => true },
     dialogs: {
       onClose: () => undefined,
+      onFront: () => undefined,
       leave: async (_tab: string, go: () => Promise<void>) => go(),
     },
     input: {
@@ -344,14 +350,20 @@ it("leaves a page, or closes it, only once that has what was typed", async () =>
     },
     navigation: { handle: async ({ action }: Up & { t: "nav" }) => void steps.push(action) },
     tabs: {
-      async handle({ action }: Up & { t: "nav" }, before: () => Promise<void>) {
-        await before();
-        steps.push(action);
-      },
+      // One at a time, as in session/tabs.ts.
+      handle: ({ action }: Up & { t: "nav" }, before: () => Promise<void>) =>
+        (turn = turn.then(before).then(() => void steps.push(action))),
     },
   });
   try {
     const { socket } = await connect("a");
+    // Another tab comes to the front meanwhile: one that is far behind holds up no other.
+    socket.send(encodeMsg({ t: "nav", tab: "T1", action: "close" }));
+    await vi.waitFor(() => expect(steps).toEqual(["waits for T1"]));
+    socket.send(encodeMsg({ t: "nav", tab: "T2", action: "activate" }));
+    await vi.waitFor(() => expect(steps).toEqual(["waits for T1", "activate"]));
+    hasAll();
+    await vi.waitFor(() => expect(steps).toEqual(["waits for T1", "activate", "close"]));
     for (const action of ["reload", "back", "close"] as const) {
       steps.length = 0;
       socket.send(encodeMsg({ t: "nav", tab: "T1", action }));
