@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.20.12] - 2026-12-30
+
+### 新增
+
+无
+
+### 变更
+
 - 修复：工作台一忙（手机上尤其容易），你说的话不再丢掉一大半、剩下的重复几遍。以前麦克风开着、Claude 却听不出内容，多半是这个原因。现在录音在浏览器自己的声音线程上进行，页面再忙也一段不丢
 - 修复：语音模式里 Claude 的声音不再重叠、重复或漏掉一小段。网页一忙，取声音的程序就赶不上，漏掉一块，又把后一块送两遍（真实对话里约四分之一的声音有问题）。现在声音排队等着，每一块送一次
 - 修复：网页一次查很多没有人回答的域名时，查域名的进程会换一个；换的那一刻，别的域名不再跟着查询失败
@@ -1876,7 +1894,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.11...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.12...HEAD
+[0.20.12]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.11...v0.20.12
 [0.20.11]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.10...v0.20.11
 [0.20.10]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.9...v0.20.10
 [0.20.9]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.8...v0.20.9
