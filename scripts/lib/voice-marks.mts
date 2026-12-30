@@ -158,6 +158,49 @@ export function soundFile(samples: Float32Array): string {
   return URL.createObjectURL(new Blob([file.buffer], { type: "audio/wav" }));
 }
 
+/** The same as recordTrack, and whole however busy the page is; only Chromium has what it takes. */
+export function recordWhole(track: MediaStreamTrack): () => string {
+  const context = recorderContext();
+  const mono = context.createMediaStreamDestination();
+  mono.channelCount = 1;
+  context.createMediaStreamSource(new MediaStream([track])).connect(mono);
+  const { MediaStreamTrackProcessor } = globalThis as unknown as {
+    MediaStreamTrackProcessor: new (options: object) => { readable: ReadableStream<AudioData> };
+  };
+  const reader = new MediaStreamTrackProcessor({
+    track: mono.stream.getAudioTracks()[0]!,
+    maxBufferSize: 2_000,
+  }).readable.getReader();
+  const recorded: Float32Array[] = [];
+  void (async () => {
+    for (let next; !(next = await reader.read()).done;) {
+      const samples = new Float32Array(next.value.numberOfFrames);
+      next.value.copyTo(samples, { planeIndex: 0, format: "f32-planar" });
+      next.value.close();
+      recorded.push(samples);
+    }
+  })();
+  return () => {
+    const samples = new Float32Array(recorded.reduce((sum, { length }) => sum + length, 0));
+    let at = 0;
+    for (const piece of recorded) {
+      samples.set(piece, at);
+      at += piece.length;
+    }
+    return encodeVoiceSamples(samples);
+  };
+}
+
+/** A context of the test's own. Where a page may make no sound by itself it begins after the first press. */
+function recorderContext(): AudioContext {
+  const context = new AudioContext({ sampleRate: VOICE_SAMPLE_RATE });
+  const waking = setInterval(() => {
+    if (context.state === "suspended") void context.resume();
+    else clearInterval(waking);
+  }, 100);
+  return context;
+}
+
 /** Records what `track` carries until it is asked for it, as voice samples in base64. */
 export function recordTrack(track: MediaStreamTrack): () => string {
   const context = new AudioContext({ sampleRate: VOICE_SAMPLE_RATE });
@@ -182,10 +225,10 @@ export function recordTrack(track: MediaStreamTrack): () => string {
  * Records what this page plays from now on: what reaches a context's output, and what its media
  * elements play of a stream. Call it before the page connects anything.
  */
-export function recordSpeaker(): () => string {
-  const context = new AudioContext({ sampleRate: VOICE_SAMPLE_RATE });
+export function recordSpeaker(record = recordTrack): () => string {
+  const context = recorderContext();
   const mixed = context.createMediaStreamDestination();
-  const stop = recordTrack(mixed.stream.getAudioTracks()[0]!);
+  const stop = record(mixed.stream.getAudioTracks()[0]!);
   const { connect, disconnect } = AudioNode.prototype;
   const outputs = new Map<BaseAudioContext, MediaStreamAudioDestinationNode>();
   AudioNode.prototype.connect = function (this: AudioNode, ...args: [AudioNode]) {

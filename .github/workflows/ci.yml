@@ -258,6 +258,7 @@ jobs:
             run: |
               pnpm run test:rtc-media
               pnpm run test:voice-echo
+              pnpm run test:voice-whole
               # The same in the engine of the iPhone's browser.
               pnpm exec playwright install --with-deps webkit
               VOICE_SMOKE_BROWSER=webkit VOICE_SMOKE_ONLY=viewer pnpm run test:voice-echo
