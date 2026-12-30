@@ -16,7 +16,6 @@ import {
   type Up,
 } from "@mirror/protocol";
 
-const CAPTURE_FRAME_SAMPLES = 2048;
 /** How often it is looked at. */
 const LOOK_MS = 500;
 /**
@@ -74,11 +73,19 @@ export function createDownsampler(fromRate: number, toRate: number) {
 
 export type VoiceUp = Extract<Up, { t: "mic-pcm" | "mic-state" }>;
 
+/** What comes into `node`, in pieces: each once and in its order, however late this page has time for it. */
+export interface Recorder {
+  node: AudioNode;
+  onPiece: ((samples: Float32Array) => void) | null;
+}
+
 export interface MicrophoneOptions {
   getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream>;
   send(message: VoiceUp): void;
   /** The context to record in; `fresh`: not the one there was. */
   context(fresh: boolean): AudioContext;
+  /** Its script is loaded by then: at once but for the first time in a context. */
+  recorder(within: AudioContext): Promise<Recorder>;
   /** How the page's sound is played, for the report. */
   route(): string;
   /** What it hears now is likely the page's own sound. */
@@ -164,10 +171,9 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
     unplug?.();
     const within = (context = options.context(isFresh));
     const source = within.createMediaStreamSource(given);
-    const processor = within.createScriptProcessor(CAPTURE_FRAME_SAMPLES, 1, 1);
     const downsample = createDownsampler(within.sampleRate, VOICE_SAMPLE_RATE);
-    processor.onaudioprocess = (event) => {
-      const samples = downsample(event.inputBuffer.getChannelData(0));
+    const onPiece = (piece: Float32Array) => {
+      const samples = downsample(piece);
       if (wanted === null || samples.length === 0) return;
       const peak = samples.reduce((most, sample) => Math.max(most, Math.abs(sample)), 0);
       came = { frames: came.frames + 1, peak: Math.max(came.peak, peak) };
@@ -176,12 +182,26 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
       if (options.isHeld()) wanted.held += 1;
       else options.send({ t: "mic-pcm", tab: wanted.tab, pcm: encodeVoiceSamples(samples) });
     };
-    source.connect(processor);
-    // A processor only runs while connected to an output; it writes nothing to it.
-    processor.connect(within.destination);
+    let recorder: Recorder | null = null;
+    let isPlugged = true;
+    options.recorder(within).then(
+      (made) => {
+        if (!isPlugged) return;
+        recorder = made;
+        made.onPiece = onPiece;
+        source.connect(made.node);
+        // It only runs while connected to an output, and writes nothing to it.
+        made.node.connect(within.destination);
+      },
+      // As any other that gives nothing: it is set up anew.
+      () => undefined,
+    );
     unplug = () => {
-      processor.onaudioprocess = null;
-      processor.disconnect();
+      isPlugged = false;
+      if (recorder !== null) {
+        recorder.onPiece = null;
+        recorder.node.disconnect();
+      }
       source.disconnect();
     };
   };

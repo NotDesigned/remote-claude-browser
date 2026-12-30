@@ -19,7 +19,8 @@ import {
   decodeVoiceSamples,
   type TabId,
 } from "@mirror/protocol";
-import { createMicrophone, type VoiceUp } from "./microphone";
+import { createMicrophone, type Recorder, type VoiceUp } from "./microphone";
+import recorderScript from "./recorder.worklet.ts?worker&url";
 
 /** Sound starts this far ahead, to ride out uneven arrival. */
 const PLAY_LEAD_S = 0.15;
@@ -56,6 +57,7 @@ export interface VoiceEnv {
   /** Null where the browser has no WebRTC. */
   createPeer: (() => RTCPeerConnection) | null;
   createStream(tracks: MediaStreamTrack[]): MediaStream;
+  createRecorder(context: AudioContext): Promise<Recorder>;
   document: Document;
   /** Safari's navigator.audioSession, where there is one. */
   audioSession?: AudioSession | undefined;
@@ -65,16 +67,45 @@ type AudioSession = { type: string; state?: string } & Partial<
   Pick<EventTarget, "addEventListener" | "removeEventListener">
 >;
 
+/** For each context, once its script is there: that is loaded as the context is made, before anybody speaks. */
+const recorderScripts = new WeakMap<AudioContext, Promise<void>>();
+const loadRecorder = (context: AudioContext): Promise<void> => {
+  const known = recorderScripts.get(context);
+  if (known !== undefined) return known;
+  const loading = context.audioWorklet.addModule(recorderScript);
+  recorderScripts.set(context, loading);
+  // One that did not come is asked for again.
+  loading.catch(() => recorderScripts.delete(context));
+  return loading;
+};
+
+async function createRecorder(context: AudioContext): Promise<Recorder> {
+  await loadRecorder(context);
+  const node = new AudioWorkletNode(context, "recorder", {
+    numberOfInputs: 1,
+    channelCount: 1,
+    channelCountMode: "explicit",
+  });
+  const recorder: Recorder = { node, onPiece: null };
+  node.port.onmessage = ({ data }: MessageEvent<Float32Array>) => recorder.onPiece?.(data);
+  return recorder;
+}
+
 function browserEnv(): VoiceEnv {
   const nav = navigator as Navigator & { audioSession?: AudioSession };
   return {
-    createContext: () => new AudioContext({ latencyHint: "interactive" }),
+    createContext: () => {
+      const context = new AudioContext({ latencyHint: "interactive" });
+      void loadRecorder(context).catch(() => undefined);
+      return context;
+    },
     getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
     createPeer:
       typeof RTCPeerConnection === "function"
         ? () => new RTCPeerConnection({ iceServers: [] })
         : null,
     createStream: (tracks) => new MediaStream(tracks),
+    createRecorder,
     document,
     audioSession: nav.audioSession,
   };
@@ -313,6 +344,7 @@ export function createVoiceLink(
     },
     route: () => routeNow,
     isHeld: holdMic,
+    recorder: env.createRecorder,
     // Safari: a voice call's session, whose processing cancels what this device plays.
     recording: (on) => setSession(on ? "play-and-record" : null),
     isHidden,
