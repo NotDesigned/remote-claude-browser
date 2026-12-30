@@ -2,6 +2,13 @@
 export const VOICE_SAMPLE_RATE = 24_000;
 const MAX_SAMPLE = 32_767;
 
+/** The connection that a workbench makes to itself for the page's sound: its ICE state, and each end's addresses. */
+export interface LoopbackState {
+  ice: string;
+  sender: number;
+  receiver: number;
+}
+
 /** How a capture of the device's microphone went, for the gateway's log: nothing of what was said. */
 export interface MicReport {
   /** It goes on, and has given nothing but silence for a while. */
@@ -15,6 +22,8 @@ export interface MicReport {
   context: string;
   rate: number;
   route: string;
+  /** Where the sound is not played over WebRTC, how far the last attempt came. */
+  loopback?: LoopbackState;
   /** How often it was set up anew, as nothing came. */
   renewed: number;
 }
@@ -39,7 +48,7 @@ export function decodeVoiceSamples(encoded: string): Float32Array<ArrayBuffer> {
 }
 
 /** Below this a frame is a pause, which nobody misses while the sound is late. */
-const PAUSE_PEAK = 0.01;
+export const PAUSE_PEAK = 0.01;
 
 /** What the queue uses of a Web Audio source node. */
 export interface VoiceSound {

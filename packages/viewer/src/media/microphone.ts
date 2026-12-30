@@ -11,6 +11,7 @@
 import {
   VOICE_SAMPLE_RATE,
   encodeVoiceSamples,
+  type LoopbackState,
   type MicReport,
   type TabId,
   type Up,
@@ -91,6 +92,8 @@ export interface MicrophoneOptions {
   recorder(within: AudioContext): Promise<Recorder>;
   /** How the page's sound is played, for the report. */
   route(): string;
+  /** Why it is not the path that echo cancellers know. */
+  loopback(): LoopbackState | undefined;
   /** What it heard then, on the clock of its context, is likely the page's own sound. */
   isHeld(at: number): boolean;
   /** The device is about to record, or no longer does. */
@@ -297,6 +300,7 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
       context: context?.state ?? "none",
       rate: context?.sampleRate ?? 0,
       route: options.route(),
+      ...((loopback) => loopback && { loopback })(options.loopback()),
     };
     // With a frame that is short and silent: an older gateway passes that on, and nothing is heard of it.
     options.send({ t: "mic-pcm", tab, pcm: encodeVoiceSamples(new Float32Array(240)), report });

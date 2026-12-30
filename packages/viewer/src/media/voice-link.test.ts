@@ -125,11 +125,27 @@ class FakePeer {
   }
   createOffer = async () => ({ type: "offer", sdp: "o" });
   createAnswer = async () => ({ type: "answer", sdp: "a" });
-  setLocalDescription = async () => {};
-  setRemoteDescription = async () => {};
-  addIceCandidate = async () => {};
+  /** The other end's, by when this one had its description: before, a browser refuses them. */
+  readonly candidates: { taken: unknown[]; refused: unknown[] } = { taken: [], refused: [] };
+  private isIntroduced = false;
+  /** Holds the other end's description back, as a busy device does. */
+  static slow: Promise<void> | null = null;
+  setLocalDescription = async () => {
+    this.onicecandidate?.({
+      candidate: this.sent.length > 0 ? "of the sender" : "of the receiver",
+    });
+  };
+  setRemoteDescription = async () => {
+    await FakePeer.slow;
+    this.isIntroduced = true;
+  };
+  addIceCandidate = async (candidate: unknown) => {
+    this.candidates[this.isIntroduced ? "taken" : "refused"].push(candidate);
+    if (!this.isIntroduced) throw new Error("no description yet");
+  };
   close() {
     this.closed = true;
+    this.iceConnectionState = "closed";
   }
   ice(state: string) {
     this.iceConnectionState = state;
@@ -338,6 +354,84 @@ describe("voice link echo path", () => {
     expect(sent.filter((message) => message.t === "mic-pcm")).toHaveLength(0);
     micFrames(context, 0.1);
     expect(sent.filter((message) => message.t === "mic-pcm")).toHaveLength(1);
+    link.dispose();
+  });
+
+  it("gives each end the other's addresses once it knows whose they are, however long that takes", async () => {
+    const h = harness();
+    let isTime!: () => void;
+    FakePeer.slow = new Promise((resolve) => (isTime = resolve));
+    try {
+      const link = createVoiceLink(undefined, h.env);
+      link.play(tone(480));
+      await flush();
+      isTime();
+      await flush();
+      const [sender, receiver] = FakePeer.all.slice(-2);
+      expect(receiver!.candidates).toEqual({ taken: ["of the sender"], refused: [] });
+      expect(sender!.candidates).toEqual({ taken: ["of the receiver"], refused: [] });
+      link.dispose();
+    } finally {
+      FakePeer.slow = null;
+    }
+  });
+
+  it("without WebRTC, does not hold the microphone for what nobody can hear, and says how WebRTC failed", async () => {
+    const h = harness();
+    const link = createVoiceLink(undefined, h.env);
+    const sent: { t: string; report?: MicReport }[] = [];
+    link.setSender((message) => sent.push(message));
+    link.setMic("t1", true);
+    await vi.waitFor(() => expect(sent.some(({ t }) => t === "mic-state")).toBe(true));
+    await flush();
+    FakePeer.all.at(-1)!.ice("failed");
+    expect(link.route()).toBe("direct");
+    const context = h.context();
+    const heard = () => sent.filter(({ t, report }) => t === "mic-pcm" && !report).length;
+    link.play(encodeVoiceSamples(new Float32Array(24_000).fill(0.005)));
+    context.currentTime = 0.5;
+    micFrames(context, 0.1);
+    expect(heard()).toBe(1);
+    link.play(tone(24_000));
+    context.currentTime = 1.5;
+    micFrames(context, 0.1);
+    expect(heard()).toBe(1);
+    link.setMic("t1", false);
+    const { report } = sent.filter((message) => message.report !== undefined).at(-1)!;
+    expect(report).toMatchObject({
+      route: "direct",
+      loopback: { ice: "failed", sender: 1, receiver: 1 },
+    });
+    link.dispose();
+  });
+
+  it("says of the attempt that goes on, not of one before it, and gives up each that hangs", async () => {
+    const h = harness();
+    const link = createVoiceLink(undefined, h.env);
+    const sent: { t: string; report?: MicReport }[] = [];
+    link.setSender((message) => sent.push(message));
+    const pass = (ms: number) => {
+      for (let at = 0; at < ms; at += 500) {
+        h.context().currentTime += 0.5;
+        vi.advanceTimersByTime(500);
+      }
+    };
+    link.play(tone(480));
+    await flush();
+    pass(5_000);
+    expect([link.route(), FakePeer.all.length]).toEqual(["direct", 2]);
+
+    link.setMic("t1", true);
+    await vi.waitFor(() => expect(FakePeer.all).toHaveLength(4));
+    await flush();
+    FakePeer.all.at(-1)!.ice("checking");
+    link.setMic("t1", false);
+    const { report } = sent.at(-1)!;
+    expect(report!.loopback).toEqual({ ice: "checking", sender: 1, receiver: 1 });
+
+    pass(5_000);
+    link.setMic("t1", true);
+    await vi.waitFor(() => expect(FakePeer.all).toHaveLength(6));
     link.dispose();
   });
 
@@ -830,6 +924,7 @@ describe("a microphone that gives nothing", () => {
     expect(last.report).toEqual({
       ...{ isOn: false, seconds: 1, frames: 5, held: 0, level: "loud", renewed: 0 },
       ...{ context: "running", rate: 24_000, route: "pending" },
+      loopback: { ice: "new", sender: 1, receiver: 1 },
     });
     expect(last.pcm).toBe(encodeVoiceSamples(new Float32Array(240)));
     d.link.dispose();
