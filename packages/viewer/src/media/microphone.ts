@@ -7,6 +7,9 @@
  * the track may be muted or ended by another app. The microphone's light is on in each of these.
  * So it is looked at whether frames come: without any, they are recorded in a fresh context, then
  * the microphone is asked for again, a few times. A person is told of one that gives only silence.
+ *
+ * Its audio context is its own, made for each recording: whatever is done to it, nothing that plays
+ * is cut or waits for it (voice.ts).
  */
 import {
   VOICE_SAMPLE_RATE,
@@ -79,31 +82,27 @@ export interface Recorder {
   node: AudioNode;
   /** `at`: when it was recorded, on the context's clock, as it may be read much later. */
   onPiece: ((samples: Float32Array, at: number) => void) | null;
-  /** Nothing more is recorded with it. */
-  end(): void;
 }
 
 export interface MicrophoneOptions {
   getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream>;
   send(message: VoiceUp): void;
-  /** The context to record in; `fresh`: not the one there was. */
-  context(fresh: boolean): AudioContext;
-  /** Its script is loaded by then: at once but for the first time in a context. */
+  /** Another one each time, to record in; it is closed here. Nothing may play in it. */
+  createContext(): AudioContext;
+  /** Its script is loaded by then. */
   recorder(within: AudioContext): Promise<Recorder>;
   /** How the page's sound is played, for the report. */
   route(): string;
   /** Why it is not the path that echo cancellers know. */
   loopback(): LoopbackState | undefined;
-  /** What it heard then, on the clock of its context, is likely the page's own sound. */
-  isHeld(at: number): boolean;
+  /** What it heard so many seconds ago is likely the page's own sound. */
+  isHeld(agoS: number): boolean;
   /** The device is about to record, or no longer does. */
   recording(on: boolean): void;
   /** Nobody looks at the page: a computer's goes on in the background, a phone's may stand still. */
   isHidden(): boolean;
   /** How often what is heard has broken off, for the report. */
   breaks(): number;
-  /** Something is heard in the context there is. */
-  isPlaying(): boolean;
   /** It is on and gives nothing but silence, or is heard again. */
   onSilent(silent: boolean): void;
 }
@@ -111,10 +110,9 @@ export interface MicrophoneOptions {
 export interface Microphone {
   set(tab: TabId, on: boolean): void;
   end(): void;
-  /** Frames are to come, which show how the context is as well. */
   isOn(): boolean;
-  /** The person touched the page: what only starts from that, or `isDead`, is made anew. */
-  touched(isDead: boolean): void;
+  /** The person touched the page: what only starts from that is made anew. */
+  touched(): void;
   /** The page is in view again. */
   seen(): void;
 }
@@ -131,6 +129,14 @@ interface Wanted {
   renewed: number;
 }
 
+/** Interrupted, as Safari calls it: it may not go on by itself, nor as it is told to. */
+export const isCutOff = (context: AudioContext): boolean =>
+  !/^(running|suspended)$/.test(context.state);
+/** Refused while it is interrupted, and where the browser waits for a person's action. */
+export const wake = (context: AudioContext | null): void => {
+  if (context !== null && context.state !== "running") void context.resume().catch(() => undefined);
+};
+
 export function createMicrophone(options: MicrophoneOptions): Microphone {
   let wanted: Wanted | null = null;
   let stream: MediaStream | null = null;
@@ -145,9 +151,6 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
   let stalled = 0;
   let silent = 0;
   let hasSound = false;
-  /** The context's clock at the last look, and whether it has gone on since the one before. */
-  let clock = 0;
-  let isRunning = false;
   let tries = 0;
   /** The person is told that it gives nothing. */
   let isSaid = false;
@@ -160,7 +163,6 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
   };
   const release = () => {
     unplug?.();
-    unplug = null;
     stopTracks(stream);
     stream = null;
   };
@@ -170,17 +172,26 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
   };
 
   /** One that cannot be recorded in this context is looked at as any other that gives nothing. */
-  const record = (given: MediaStream, isFresh: boolean) => {
+  const record = (given: MediaStream) => {
     watch();
+    unplug?.();
     try {
-      plug(given, isFresh);
+      plug(given);
     } catch {
-      unplug = null;
+      // It is set up anew.
     }
   };
-  const plug = (given: MediaStream, isFresh: boolean) => {
-    unplug?.();
-    const within = (context = options.context(isFresh));
+  const plug = (given: MediaStream) => {
+    const within = (context = options.createContext());
+    let recorder: Recorder | null = null;
+    let isPlugged = true;
+    unplug = () => {
+      isPlugged = false;
+      if (recorder !== null) recorder.onPiece = null;
+      void within.close().catch(() => undefined);
+      context = unplug = null;
+    };
+    wake(within);
     const source = within.createMediaStreamSource(given);
     const downsample = createDownsampler(within.sampleRate, VOICE_SAMPLE_RATE);
     const onPiece = (piece: Float32Array, at: number) => {
@@ -190,14 +201,12 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
       came = { frames: came.frames + 1, peak: Math.max(came.peak, peak) };
       wanted.frames += 1;
       wanted.peak = Math.max(wanted.peak, peak);
-      if (options.isHeld(at)) wanted.held += 1;
+      if (options.isHeld(within.currentTime - at)) wanted.held += 1;
       else options.send({ t: "mic-pcm", tab: wanted.tab, pcm: encodeVoiceSamples(samples) });
     };
-    let recorder: Recorder | null = null;
-    let isPlugged = true;
     options.recorder(within).then(
       (made) => {
-        if (!isPlugged) return made.end();
+        if (!isPlugged) return;
         recorder = made;
         made.onPiece = onPiece;
         source.connect(made.node);
@@ -207,19 +216,10 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
       // As any other that gives nothing: it is set up anew.
       () => undefined,
     );
-    unplug = () => {
-      isPlugged = false;
-      if (recorder !== null) {
-        recorder.onPiece = null;
-        recorder.node.disconnect();
-        recorder.end();
-      }
-      source.disconnect();
-    };
   };
 
   const isLate = ({ isTold, since }: Wanted) => !isTold && Date.now() - since > LATE_MS;
-  const ask = async (isFresh: boolean) => {
+  const ask = async () => {
     if (isAsking()) return;
     const mine = (question = { since: Date.now() });
     release();
@@ -243,7 +243,7 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
     if (given !== null) {
       stream = given;
       options.recording(true);
-      record(given, isFresh);
+      record(given);
       wanted.isTold = true;
       if (!isTold) options.send({ t: "mic-state", tab, ok: true });
     } else if (!isTold || isRefused) {
@@ -257,23 +257,16 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
   /** Set up anew: in a fresh context first, and with another answer of the device after that. */
   const renew = (isDeaf: boolean) => {
     if (wanted === null || isAsking() || tries >= STALLED_LOOKS.length) return;
-    // What plays goes on: it is not the context that is dead, though a headset may give nothing for a while.
-    // Where neither another start in it nor another answer of the device helped, it may be the context after all.
-    const isAlive = isRunning && context?.state === "running" && tries < 2;
-    const isFresh = !(isAlive && options.isPlaying());
     tries += 1;
     wanted.renewed += 1;
     stalled = 0;
-    if (isDeaf || tries % 2 === 0 || stream === null) void ask(isFresh);
-    else record(stream, isFresh);
+    if (isDeaf || tries % 2 === 0 || stream === null) void ask();
+    else record(stream);
   };
 
   function look() {
     if (wanted === null) return;
     watch();
-    const now = context?.currentTime ?? 0;
-    isRunning = now !== clock;
-    clock = now;
     const { frames, peak } = came;
     came = { frames: 0, peak: 0 };
     if (options.isHidden()) return;
@@ -281,8 +274,7 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
     const isCut = track?.readyState === "ended" || track?.muted === true;
     stalled = frames === 0 ? stalled + 1 : 0;
     // As after a call: it may go on by itself, once it is told to.
-    if (stalled === 1 && context?.state !== "running")
-      void context?.resume().catch(() => undefined);
+    if (stalled === 1) wake(context);
     const isHeard = peak > SILENT_PEAK;
     hasSound ||= isHeard;
     // Who has been heard may well say nothing for a while.
@@ -324,7 +316,6 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
     wanted = null;
     if (timer !== null) clearTimeout(timer);
     release();
-    context = null;
     options.recording(false);
   }
 
@@ -343,13 +334,15 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
       came = { frames: 0, peak: 0 };
       stalled = silent = tries = 0;
       hasSound = false;
-      if (isAsking()) timer = setTimeout(() => void ask(false), FORGOTTEN_MS);
-      else void ask(false);
+      if (isAsking()) timer = setTimeout(() => void ask(), FORGOTTEN_MS);
+      else void ask();
     },
     end,
     isOn: () => wanted !== null,
-    touched(isDead) {
-      if (!wanted?.isTold || (!isDead && stalled < STALLED_LOOKS[0]!)) return;
+    touched() {
+      if (!wanted?.isTold) return;
+      wake(context);
+      if (stalled < STALLED_LOOKS[0]! && (context === null || !isCutOff(context))) return;
       tries = 0;
       renew(false);
     },
@@ -359,6 +352,7 @@ export function createMicrophone(options: MicrophoneOptions): Microphone {
       stalled = silent = tries = 0;
       // What it gives now may be another thing than before.
       hasSound = false;
+      wake(context);
       watch();
     },
   };

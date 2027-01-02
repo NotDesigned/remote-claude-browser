@@ -12,6 +12,26 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.20.17] - 2027-01-02
+
+### 新增
+
+无
+
+### 变更
+
+- 改进：录音和放声音分开进行。在 iPhone 上，原来录音程序跟不上时，放出来的声音可能也跟着断；现在录音不再牵连放声音
+- 修复：网络卡住一秒半左右之后，不再丢掉一小段声音（0.20.16 起）
 - 安全：`ws` 升到 8.23.4，修掉四个能让网关耗尽内存、卡住或退出的漏洞
 - 修复：画面模式下，网页刚载入、还没回到画面的缩放时，点按会落在网页的别处。例如点了输入框却没有焦点，接着打的字丢失；或者点发送没有反应。现在等缩放回来再送出这次点按，之后的输入排在它后面
 - 修复：画面来自浏览器自己的截屏时（没有配置显示，或 `MIRROR_SCREEN_GRAB=0`），手机上的画面不再偶尔压扁、缩在屏幕底部，那时点按也点不中。画面读自显示的部署没有这个问题
@@ -1974,7 +1994,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.16...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.17...HEAD
+[0.20.17]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.16...v0.20.17
 [0.20.16]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.15...v0.20.16
 [0.20.15]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.14...v0.20.15
 [0.20.14]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.13...v0.20.14
