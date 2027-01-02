@@ -29,6 +29,12 @@ import { replaceAccessor, replaceMethod, type NativeMask } from "./native-mask";
 
 /** About 85 ms at the voice rate: a low enough message rate for the binding. */
 const FRAME_SAMPLES = 2048;
+/**
+ * So many pieces are asked for at once. A page that only draws gives anything else a turn once a frame, and one
+ * question gets one piece: with four frames a second, as of Claude's voice mode without a graphics card, 10 ms of
+ * sound came every quarter of a second, and the rest was lost.
+ */
+const ASKED_AT_ONCE = 100;
 /** So many pieces of the sound, 10 ms each, wait for a page that is busy; a longer moment loses the oldest. */
 const MOST_WAITING = 500;
 const SILENT_PEAK = 0.0005;
@@ -141,22 +147,26 @@ export function installVoiceBridge(
     }).readable.getReader();
     const frame = new Float32Array(FRAME_SAMPLES);
     let filled = 0;
-    for (;;) {
-      const { done, value: piece } = await reader.read();
-      if (done) return;
-      let samples = new Float32Array(piece.numberOfFrames);
-      piece.copyTo(samples, { planeIndex: 0, format: "f32-planar" });
-      piece.close();
-      while (samples.length > 0) {
-        const part = samples.subarray(0, FRAME_SAMPLES - filled);
-        frame.set(part, filled);
-        filled += part.length;
-        samples = samples.subarray(part.length);
-        if (filled < FRAME_SAMPLES) continue;
-        filled = 0;
-        sendFrame(frame);
+    /** The answers come in the order of the questions, and each is used up before the next. */
+    const take = async (): Promise<void> => {
+      for (;;) {
+        const { done, value: piece } = await reader.read();
+        if (done) return;
+        let samples = new Float32Array(piece.numberOfFrames);
+        piece.copyTo(samples, { planeIndex: 0, format: "f32-planar" });
+        piece.close();
+        while (samples.length > 0) {
+          const part = samples.subarray(0, FRAME_SAMPLES - filled);
+          frame.set(part, filled);
+          filled += part.length;
+          samples = samples.subarray(part.length);
+          if (filled < FRAME_SAMPLES) continue;
+          filled = 0;
+          sendFrame(frame);
+        }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: ASKED_AT_ONCE }, take));
   };
 
   const getHub = (): AudioContext => {

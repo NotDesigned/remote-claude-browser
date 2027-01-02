@@ -2,7 +2,8 @@
 // is what the page hears. Every mark (lib/voice-marks.mts) that goes in at one end comes out at the other, once
 // and in its order, whatever is between them, which this test does not need to know: a page as claude.ai for the
 // recorder, a real gateway, and the workbench as the gateway serves it, with its login's cookies and its rules for
-// what may be loaded. The first time everything is idle, the second time the page and the workbench are busy.
+// what may be loaded. Once everything is idle, once the page and the workbench are
+// busy, and once the page does nothing but draw.
 //
 // voice-echo-smoke.mts looks at the parts by themselves. They were all right in 0.20.12, and nobody was heard:
 // the workbench forbids itself any script that comes later, the recorder's as well.
@@ -23,7 +24,7 @@ import * as Marks from "./lib/voice-marks.mts";
 import { delay, watchdog } from "./lib/wait.mts";
 
 if (process.env.CLAUDE_LIMITED_TASK !== "1") throw new Error("Run through scripts/limited-run.sh");
-const timer = watchdog(150_000);
+const timer = watchdog(180_000);
 /** Hardly a pause between them (each is 40 ms): one piece that is lost or sent twice, of 46 ms, is in a mark. */
 const COUNT = 60;
 const EVERY_S = 0.05;
@@ -167,6 +168,19 @@ const BUSY = `void (() => {
   turn();
 })()`;
 
+/**
+ * Claude's page while one talks with it: something moves on it, drawn without a graphics card, and each frame takes
+ * the page's whole time. What is not drawing then gets a turn once a frame, if at all, which BUSY does not show.
+ */
+const DRAWING = `void (() => {
+  const until = performance.now() + ${COUNT * EVERY_S * 1_000 + 2_000};
+  const draw = () => {
+    for (const end = performance.now() + 230; performance.now() < end;);
+    if (performance.now() < until) requestAnimationFrame(draw);
+  };
+  requestAnimationFrame(draw);
+})()`;
+
 const scratch = await ScratchDirectory.make("voice-whole");
 const site = createServer((_, response) =>
   response.writeHead(200, { "content-type": "text/html" }).end(PAGE),
@@ -222,12 +236,14 @@ const signedIn = {
 
 const ALL = Array.from({ length: COUNT }, (_, id) => id).join(" ");
 
-async function talk(when: "idle" | "busy" | "on a phone's link"): Promise<string[]> {
+async function talk(
+  when: "idle" | "busy" | "as the page draws" | "on a phone's link",
+): Promise<string[]> {
   const isBusy = when === "busy";
   const viewer = await openViewer({
     gateway: signedIn,
     owner: `voice-${when.replace(/\W/g, "")}`,
-    link: isBusy || when === "idle" ? LINK : PHONE_LINK,
+    link: when === "on a phone's link" ? PHONE_LINK : LINK,
     context: { viewport: { width: 1000, height: 700 }, permissions: ["microphone"] },
   });
   try {
@@ -251,6 +267,7 @@ async function talk(when: "idle" | "busy" | "on a phone's link"): Promise<string
     await viewer.remote(tab!, "window.start().then(() => 'on')");
     await delay(1_500);
     if (isBusy) await Promise.all([page.evaluate(BUSY), viewer.remote(tab!, BUSY)]);
+    if (when === "as the page draws") await viewer.remote(tab!, DRAWING);
     await Promise.all([
       page.evaluate("person.speak()"),
       viewer.remote(tab!, "void window.speak()"),
@@ -287,6 +304,7 @@ try {
   const wrong = [
     ...(await talk("idle")),
     ...(await talk("busy")),
+    ...(await talk("as the page draws")),
     ...(await talk("on a phone's link")),
   ];
   if (wrong.length > 0)
