@@ -12,6 +12,24 @@
 
 ### 变更
 
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.20.18] - 2027-01-02
+
+### 新增
+
+无
+
+### 变更
+
 - 修复：画面模式下，网页刚载入、还没回到画面的缩放时，点按会落在网页的别处。例如点了输入框却没有焦点，接着打的字丢失；或者点发送没有反应。现在等缩放回来再送出这次点按，之后的输入排在它后面
 - 修复：画面来自浏览器自己的截屏时（没有配置显示，或 `MIRROR_SCREEN_GRAB=0`），手机上的画面不再偶尔压扁、缩在屏幕底部，那时点按也点不中。画面读自显示的部署没有这个问题
 - 修复：网络不好时点发送按钮，紧接着自动更正改了刚发出的那句话，改动的几个字母会留在已经清空的输入框里（例如「he」）。工作台现在从网页回答了这次点按算起，等它有时间清空，再决定这处改动还要不要送出
@@ -1993,7 +2011,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.17...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.18...HEAD
+[0.20.18]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.17...v0.20.18
 [0.20.17]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.16...v0.20.17
 [0.20.16]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.15...v0.20.16
 [0.20.15]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.14...v0.20.15
