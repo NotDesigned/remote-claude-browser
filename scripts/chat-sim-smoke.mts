@@ -848,6 +848,8 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       await begin();
       const kept = String(await remote("sim.composer.text()"));
       await holds(kept);
+      // The workbench may have covered the page as it takes it up anew: nobody presses on that.
+      await viewer.page.locator(".mirror-status").waitFor({ state: "detached", timeout: 5_000 });
       await toField();
       await keyboard.press("Control+End");
       await type("again");
