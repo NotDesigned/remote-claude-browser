@@ -15,13 +15,6 @@ declare function registerProcessor(name: string, processor: typeof AudioWorkletP
 class Recorder extends AudioWorkletProcessor {
   private piece = new Float32Array(PIECE_SAMPLES);
   private filled = 0;
-  private isOver = false;
-
-  constructor() {
-    super();
-    // Told once, as it is no longer listened to: one that goes on asks for time as long as its context lives.
-    this.port.onmessage = () => (this.isOver = true);
-  }
 
   process([input]: Float32Array[][]): boolean {
     // Without a channel nothing is connected, or it has stopped.
@@ -36,7 +29,7 @@ class Recorder extends AudioWorkletProcessor {
       this.piece = new Float32Array(PIECE_SAMPLES);
       this.filled = 0;
     }
-    return !this.isOver;
+    return true;
   }
 }
 
