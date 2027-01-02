@@ -839,12 +839,14 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
           if (++count === 8) location.reload();
         });
       }`);
+      const told = viewer.page.getByRole("button", { name: "输入未同步" });
+      // Looked for from now on: it goes again with what is typed after the page is back.
+      const isTold = told.waitFor({ timeout: 15_000 });
       const why = "the page is busy";
       await allow({ why, texts: asTyped(line), isBehind: true }, () =>
         person.load(() => type(line, 15)),
       );
-      const told = viewer.page.getByRole("button", { name: "输入未同步" });
-      await told.waitFor({ timeout: 5_000 });
+      await isTold;
       await begin();
       const kept = String(await remote("sim.composer.text()"));
       await holds(kept);
