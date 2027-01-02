@@ -29,8 +29,11 @@ import {
 import { createMicrophone, isCutOff, wake, type Recorder, type VoiceUp } from "./microphone";
 import recorderScript from "./recorder.worklet.ts?worker&url";
 
-/** Sound starts this far ahead, to ride out uneven arrival. */
-const PLAY_LEAD_S = 0.3;
+/**
+ * Sound starts this far ahead, to ride out uneven arrival: a page that draws without a graphics card, as Claude's
+ * does in a conversation, hands it over two to four times a second.
+ */
+const PLAY_LEAD_S = 0.5;
 /** Later than this and answering in time matters more than playing everything. */
 const PLAY_MAX_LAG_S = 2.5;
 /** Without the WebRTC path by then, the sound plays through Web Audio directly. */

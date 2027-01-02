@@ -352,11 +352,11 @@ describe("voice link echo path", () => {
     player.currentTime = 100;
     mic.currentTime = 3;
     link.play(tone(24_000));
-    // It plays until 101.3, and rings on until 101.6.
+    // It plays until 101.5, and rings on until 101.8.
     [player.currentTime, mic.currentTime] = [102, 5];
     micFrames(mic, 0.1, 4.5);
     expect(heard()).toBe(0);
-    micFrames(mic, 0.1, 4.7);
+    micFrames(mic, 0.1, 4.9);
     expect(heard()).toBe(1);
     link.play(tone(24_000));
     micFrames(mic, 0.1);
@@ -538,7 +538,7 @@ describe("voice link echo path", () => {
     context.currentTime = 1.5;
     micFrames(h.mic(), 0.1);
     expect(sent.filter((message) => message.t === "mic-pcm")).toHaveLength(0);
-    context.currentTime = 2.5;
+    context.currentTime = 2.7;
     micFrames(h.mic(), 0.1);
     expect(sent.filter((message) => message.t === "mic-pcm")).toHaveLength(1);
     link.dispose();
