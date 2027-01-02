@@ -2564,8 +2564,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (ack.final && !ack.fenced) dispatchUntil = now() + DISPATCH_WAIT_MS;
       if (ack.mode === "page") lastAck = ack;
       const tab = options.tab();
-      if (mark !== null && tab !== null && options.outstanding(tab) === 0)
-        mark.answeredAt ??= now();
+      // The press and its release are at most the two after that number: an answer to a later one is of them, too.
+      if (mark !== null && tab !== null)
+        if (options.outstanding(tab) === 0 || ack.iseq >= mark.iseq + 2) mark.answeredAt ??= now();
       if (ack.mode === "page") {
         settleEnter(ack);
         settleNext(ack);
