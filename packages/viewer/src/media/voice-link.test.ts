@@ -376,6 +376,41 @@ describe("voice link echo path", () => {
     link.dispose();
   });
 
+  it("holds the microphone as soon as the sound goes on after its clock stood", async () => {
+    const h = harness({ webrtc: false });
+    const link = createVoiceLink(undefined, h.env);
+    const sent: { t: string }[] = [];
+    link.setSender((message) => sent.push(message));
+    link.setMic("t1", true);
+    await vi.waitFor(() => expect(sent.some((message) => message.t === "mic-state")).toBe(true));
+    const heard = () => sent.filter((message) => message.t === "mic-pcm").length;
+    link.play(tone(48_000));
+    // A headset changes its ways: nothing is heard for a moment.
+    vi.advanceTimersByTime(600);
+    micFrames(h.mic(), 0.1);
+    expect(heard()).toBe(1);
+    h.context().currentTime = 0.4;
+    micFrames(h.mic(), 0.1);
+    expect(heard()).toBe(1);
+    link.dispose();
+  });
+
+  it("records where no context to play in can be made", async () => {
+    const h = harness({ webrtc: false });
+    h.env.createContext = () => {
+      throw new Error("no more of them");
+    };
+    const link = createVoiceLink(undefined, h.env);
+    const sent: { t: string }[] = [];
+    link.setSender((message) => sent.push(message));
+    link.setMic("t1", true);
+    await flush();
+    expect(sent).toEqual([{ t: "mic-state", tab: "t1", ok: true }]);
+    micFrames(h.mic(), 0.1);
+    expect(sent.filter((message) => message.t === "mic-pcm")).toHaveLength(1);
+    link.dispose();
+  });
+
   it("holds the microphone while sound plays before the WebRTC path is up", async () => {
     const h = harness();
     const link = createVoiceLink(undefined, h.env);

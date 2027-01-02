@@ -268,7 +268,8 @@ export function createVoiceLink(
   let heardUntil = 0;
   let sessionTypeBefore: string | null = null;
   let clockTimer: ReturnType<typeof setTimeout> | null = null;
-  /** For how many looks its clock has stood. */
+  /** Its clock at the last look, and for how many looks that has stood. */
+  let clock = 0;
   let still = 0;
   /** Contexts thrown away in a row, as their clock stood. */
   let dropped = 0;
@@ -373,9 +374,9 @@ export function createVoiceLink(
   const holdMic = (agoS: number): boolean =>
     routeNow !== "webrtc" &&
     context !== null &&
-    // One that stands still is not heard, whatever waits in it.
+    // One that stands still is not heard, whatever waits in it; it may go on before the next look.
     context.state === "running" &&
-    still === 0 &&
+    (still === 0 || context.currentTime !== clock) &&
     // Nothing was played in one that is new, with its clock near 0.
     heardUntil > 0 &&
     // What was late may have been given up since.
@@ -419,8 +420,12 @@ export function createVoiceLink(
       // Safari: a voice call's session, whose processing cancels what this device plays.
       setSession(on ? "play-and-record" : null);
       if (!on) return;
-      getContext();
-      tryLoopback();
+      try {
+        getContext();
+        tryLoopback();
+      } catch {
+        // Nothing plays for now: the person is recorded all the same.
+      }
     },
     isHidden,
     breaks: () => queue.breaks(),
@@ -434,15 +439,15 @@ export function createVoiceLink(
   const watchClock = (isBack = false) => {
     if (clockTimer !== null && !isBack) return;
     if (clockTimer !== null) clearTimeout(clockTimer);
-    let last = context?.currentTime ?? 0;
+    clock = context?.currentTime ?? 0;
     if (isBack) still = 0;
     const look = () => {
       clockTimer = null;
       if (context === null || isHidden()) return;
       const { state, currentTime } = context;
       const runs = state === "running";
-      still = runs && currentTime !== last ? 0 : still + 1;
-      last = currentTime;
+      still = runs && currentTime !== clock ? 0 : still + 1;
+      clock = currentTime;
       if (still === 0) dropped = 0;
       // Without a user's action yet, a context waits for one.
       if (!runs && !isBack) return void (still = 0);
