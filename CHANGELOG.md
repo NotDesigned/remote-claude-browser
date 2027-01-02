@@ -12,7 +12,25 @@
 
 ### 变更
 
-- 修复：语音对话时 Claude 的声音断断续续、大半听不到。服务器没有显卡，网页的语音动画占满了页面的时间，工作台每秒只取到零点几秒声音，其余的丢了；手机和电脑都一样。现在不会再丢
+无
+
+### 移除
+
+无
+
+### 升级步骤
+
+无
+
+## [0.20.19] - 2027-01-02
+
+### 新增
+
+无
+
+### 变更
+
+- 修复：语音对话时 Claude 的声音断断续续、大半听不到。服务器没有显卡，网页的语音动画占满了页面的时间，工作台每秒只取到零点几秒声音，其余的丢了；手机和电脑都一样。现在网页一有空就把攒下的都取走（页面停住五秒以上时，更早的仍会丢）
 - Claude 开口比原来晚 0.2 秒，换来声音不断
 
 ### 移除
@@ -2012,7 +2030,8 @@
 
 无
 
-[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.18...HEAD
+[未发布]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.19...HEAD
+[0.20.19]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.18...v0.20.19
 [0.20.18]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.17...v0.20.18
 [0.20.17]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.16...v0.20.17
 [0.20.16]: https://github.com/NotDesigned/remote-claude-browser/compare/v0.20.15...v0.20.16
