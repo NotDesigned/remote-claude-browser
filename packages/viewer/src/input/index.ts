@@ -181,7 +181,8 @@ export function attachMirrorInput(mirror: MirrorInputOptions): () => void {
           ]),
       attachWheelCapture({ doc, rootDoc, tab: options.tab, getNodeId, send: options.send }),
     );
-    cleanups.push(options.hybrid.attach(doc));
+    // Before what tells the page where the caret is.
+    cleanups.push(keepCaretThroughMultilineInserts(doc), options.hybrid.attach(doc));
     const change = attachChangeCapture({
       doc,
       tab: options.tab,
@@ -236,7 +237,6 @@ export function attachMirrorInput(mirror: MirrorInputOptions): () => void {
         beforePointerDown,
       }),
       change.dispose,
-      keepCaretThroughMultilineInserts(doc),
       follower.watch(doc),
       quietCorrections(doc),
       attachKeyCapture({

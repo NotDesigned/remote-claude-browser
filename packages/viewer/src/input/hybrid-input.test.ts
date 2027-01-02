@@ -3406,6 +3406,76 @@ describe("hybrid input: editing hosts", () => {
     }
   });
 
+  it("types on in the field that the page has cleared, also where its answer to the first Enter is behind that", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("one");
+    t.settle("one");
+    pressEnter(t);
+    expect(t.read().text).toBe("one");
+    t.set("");
+    t.hybrid.replayApplied();
+    t.type("f");
+    expect(t.read().text).toBe("f");
+    t.settle("f");
+    t.set("f");
+    t.hybrid.patched();
+    t.type("g");
+    expect(t.read().text).toBe("fg");
+  });
+
+  it("sends an edit that waits with the next Enter, also where one types on faster than the page answers", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("see teh");
+    t.settle("see teh");
+    const pressed = t.stamped() + 2;
+    const control = t.doc.createElement("button");
+    control.closest = (selector: string) => (selector === SEND_CONTROLS ? control : null) as never;
+    t.doc.emit(fakeEvent("mousedown", { target: control }));
+    // The press and its release. Nothing comes of them.
+    t.typeElsewhere("");
+    t.typeElsewhere("");
+    t.edit("insertReplacementText", "see the", 7);
+    const more = " and some more words";
+    for (let at = 1; at <= more.length; at++) {
+      t.type(more[at - 1]!);
+      t.advance(100);
+      if (at >= 3)
+        t.settle(`see teh${more.slice(0, at - 3)}`, undefined, 7, undefined, pressed + at - 3);
+    }
+    t.clear();
+    pressEnter(t);
+    expect(t.log().slice(-2)).toEqual([`text:he${more}`, "Enter"]);
+  });
+
+  it("holds an edit of a text that a button may have sent as long after the page's answer as that may clear it", () => {
+    const t = setup({ editable: true });
+    t.focus();
+    t.type("see teh");
+    t.settle("see teh");
+    const control = t.doc.createElement("button");
+    control.closest = (selector: string) => (selector === SEND_CONTROLS ? control : null) as never;
+    t.doc.emit(fakeEvent("mousedown", { target: control }));
+    // The press, which gets a number as any input.
+    t.typeElsewhere("");
+    t.clear();
+    t.advance(150);
+    t.edit("insertReplacementText", "see the", 7);
+    // The press was long on its way.
+    t.advance(600);
+    t.settle("see teh");
+    t.reconciles.length = 0;
+    t.advance(KEPT_MS - 1);
+    expect([t.reconciles.length, t.log()]).toEqual([0, []]);
+    // Only now is the page's copy asked for, which has the text still: the edit goes.
+    t.advance(1);
+    expect([t.reconciles.length, t.log()]).toEqual([1, []]);
+    t.set("see teh");
+    t.hybrid.patched();
+    expect(t.log()).toEqual(["Backspace", "Backspace", "text:he"]);
+  });
+
   it("takes no text that the page has cleared for an edit that waits, as one comes back to the field", async () => {
     const t = setup({ editable: true });
     t.focus();

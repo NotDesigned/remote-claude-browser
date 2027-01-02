@@ -53,7 +53,7 @@ function harness(
     phone?: boolean;
     hooks?: Pick<
       Parameters<typeof createInputRelay>[0],
-      "onDispatched" | "onReset" | "focusedField" | "textReady"
+      "onDispatched" | "onReset" | "focusedField" | "textReady" | "zoomed"
     >;
   } = {},
 ) {
@@ -810,6 +810,18 @@ describe("InputRelay", () => {
       expect(h.relay.rectFallbacksFor("tab-1")).toBe(0);
     },
   );
+
+  it("presses in a picture only once the page is at its zoom, and what is typed waits behind it", async () => {
+    let atZoom!: () => void;
+    const h = harness({ hooks: { zoomed: () => new Promise((resolve) => (atZoom = resolve)) } });
+    const press = h.relay("driver", { ...pointer("down"), nodeId: -1, vx: 200, vy: 300 });
+    const typed = h.relay("driver", { t: "text", tab: "tab-1", insert: "a" });
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(h.cdp).toEqual([]);
+    atZoom();
+    expect(await Promise.all([press, typed])).toEqual([true, true]);
+    expect(h.cdp.map(({ params }) => params?.x ?? params?.text)).toEqual([200, "a"]);
+  });
 
   it("resolves recorder nodes normally after node-less pointer input", async () => {
     const h = harness();

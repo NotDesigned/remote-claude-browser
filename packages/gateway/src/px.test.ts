@@ -15,7 +15,7 @@ import { TabHub } from "./hub/tabhub";
 import type { CdpSend, TargetRef } from "./types";
 import { Fanout } from "./ws/server";
 import { STALL_BYTES, ViewerConn, type ViewerSocket } from "./ws/viewerconn";
-import { createScreencast } from "./px";
+import { createScreencast, jpegSize } from "./px";
 import { createPixelCapacity } from "./px-capacity";
 
 interface Call {
@@ -64,6 +64,12 @@ class MockBrowser {
 
   detach(target: TargetRef): void {
     for (const callback of this.detached) callback(target);
+  }
+
+  /** Another page has come in the tab. */
+  navigate(sessionId: string): void {
+    for (const callback of this.events.get("Page.frameNavigated") ?? [])
+      callback(sessionId, { frame: { id: "main" } });
   }
 
   frame(sessionId: string, event: Protocol.Page.ScreencastFrameEvent): void {
@@ -132,6 +138,24 @@ function recordedHub(): TabHub {
   return hub;
 }
 
+/** The head of a JPEG of this size, in base64. */
+function jpegOf(width: number, height: number): string {
+  const [w, h] = [Buffer.alloc(2), Buffer.alloc(2)];
+  w.writeUInt16BE(width);
+  h.writeUInt16BE(height);
+  const about = Buffer.from([0xff, 0xe0, 0, 4, 1, 1]);
+  const frame = Buffer.from([0xff, 0xc0, 0, 17, 8, ...h, ...w, 3]);
+  return Buffer.concat([Buffer.from([0xff, 0xd8]), about, frame, Buffer.alloc(9)]).toString(
+    "base64",
+  );
+}
+
+it("reads the size of a JPEG from its head, and none from anything else", () => {
+  expect(jpegSize(jpegOf(721, 410))).toEqual({ width: 721, height: 410 });
+  expect(jpegSize("AAAA")).toBeUndefined();
+  expect(jpegSize(jpegOf(721, 410).slice(0, 12))).toBeUndefined();
+});
+
 describe("createScreencast", () => {
   afterEach(() => vi.useRealTimers());
 
@@ -189,6 +213,26 @@ describe("createScreencast", () => {
           positionY: 0,
         },
       ]);
+      controller.dispose();
+    });
+
+    it("says when the page is at the zoom, which a new one is not", async () => {
+      let density = 2;
+      const { browser, controller } = await setup(2, () => density);
+      await controller.handle(px);
+      const isZoomed = async () => {
+        let is = false;
+        void controller.zoomed("tab-1").then(() => (is = true));
+        await vi.advanceTimersByTimeAsync(50);
+        return is;
+      };
+      expect(await isZoomed()).toBe(true);
+      density = 1;
+      browser.navigate("cdp-1");
+      expect(await isZoomed()).toBe(false);
+      density = 2;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await isZoomed()).toBe(true);
       controller.dispose();
     });
 
@@ -1028,7 +1072,8 @@ describe("createScreencast", () => {
     browser.attach({ targetId: "tab-1", sessionId: "cdp-1", type: "page" });
     await controller.handle({ t: "mode", tab: "tab-1", mode: "px" });
     cast(1, "whole", 412, 750);
-    cast(2, "squeezed", 2560, 1457);
+    // Which of the two the picture says of itself, Chromium says of the one after it.
+    cast(2, jpegOf(2560, 1457), 412, 750);
     await turn();
     // What is drawn while that is taken may not be on it.
     cast(3, "squeezed too", 2560, 1457);

@@ -828,6 +828,37 @@ async function work(device: Device, page: "chat" | "code"): Promise<void> {
       await wait();
       await send(`${line}.`);
     },
+    /** The page reloads itself then: what it did not get is gone, and the bar says that until one types on. */
+    async gone() {
+      const line = "some of this is gone with the page";
+      await toField();
+      await remote(`{
+        let count = 0;
+        addEventListener("input", () => {
+          for (const until = performance.now() + 100; performance.now() < until; );
+          if (++count === 8) location.reload();
+        });
+      }`);
+      const told = viewer.page.getByRole("button", { name: "输入未同步" });
+      // Looked for from now on: it goes again with what is typed after the page is back.
+      const isTold = told.waitFor({ timeout: 15_000 });
+      const why = "the page is busy";
+      await allow({ why, texts: asTyped(line), isBehind: true }, () =>
+        person.load(() => type(line, 15)),
+      );
+      await isTold;
+      await begin();
+      const kept = String(await remote("sim.composer.text()"));
+      await holds(kept);
+      // The workbench may have covered the page as it takes it up anew: nobody presses on that.
+      await viewer.page.locator(".mirror-status").waitFor({ state: "detached", timeout: 5_000 });
+      await toField();
+      await keyboard.press("Control+End");
+      await type("again");
+      await told.waitFor({ state: "hidden", timeout: 5_000 });
+      await holds(`${kept}again`);
+      await send(`${kept}again`);
+    },
   };
 
   try {

@@ -162,6 +162,11 @@ export interface ScreencastController {
   /** What `seen` says is no longer what it was: the encoder stops, or a new stream begins. */
   seenChanged(): void;
   modeFor(tabId: string): "dom" | "px" | undefined;
+  /**
+   * Resolves once the tab's page is at the zoom of its picture, which a new page and a new size leave for
+   * a moment: until then a point of the picture is another place in the page.
+   */
+  zoomed(tabId: string): Promise<void>;
   dispose(): void;
 }
 
@@ -213,6 +218,8 @@ interface TabState {
   grab?: Grab;
   grabChecking?: boolean;
   zoomChanging?: boolean;
+  /** From when the page is given another zoom until it has it. */
+  isZooming?: boolean;
   /** The navigation whose page is not back at its zoom yet: pictures wait for it. */
   heldFor?: object;
   stats: { captured: number; encoded: number; dropped: number };
@@ -309,6 +316,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     const before = state.hub.pixelZoom;
     if (!opts.browserZoom || zoom === before) return;
     state.hub.pixelZoom = zoom;
+    state.isZooming = true;
     const place = (act: "notePlace" | "takePlace") =>
       withDeadline(opts.browserZoom![act](state.target), PLACE_MS, `${act}: no answer`).catch(
         report,
@@ -338,6 +346,7 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
         await opts.browserZoom.set(state.target, 1).catch(() => {});
       }
     }
+    state.isZooming = false;
     // A new page that was waited for has this zoom now, and never comes to the one before.
     delete state.heldFor;
   };
@@ -1006,12 +1015,14 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
       state.stats.captured++;
       const viewport = state.hub.viewport;
       const { deviceWidth, deviceHeight } = event.metadata;
+      // What Chromium says of a picture is at times what the next one will be.
+      const cast = jpegSize(event.data) ?? { width: deviceWidth, height: deviceHeight };
       const w = frameDimension(viewport?.w, deviceWidth);
       const h = frameDimension(viewport?.h, deviceHeight);
       // Of the size the page had before: the picture being taken now is the one to show. Or of a
       // browser window's own shape, into which Chromium puts a smaller page at times, for as long as
       // it likes: pictures are taken of the page then.
-      const amiss = Math.abs((deviceHeight * w) / deviceWidth - h);
+      const amiss = Math.abs((cast.height * w) / cast.width - h);
       if (amiss > h * OTHER_SHAPE) {
         if (event.data === state.lastOddData) return;
         state.lastOddData = event.data;
@@ -1347,6 +1358,11 @@ export function createScreencast(opts: ScreencastOpts): ScreencastController {
     modeFor(tabId) {
       return tabs.get(tabId)?.hub.mode;
     },
+    async zoomed(tabId) {
+      const state = tabs.get(tabId);
+      while (state?.screencasting && (state.heldFor || state.isZooming))
+        await new Promise((resolve) => setTimeout(resolve, ZOOM_RETRY_MS));
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -1370,6 +1386,20 @@ function grabSize(w: number, h: number, zoom: number): { width: number; height: 
     width: Math.floor((w * zoom) / 2) * 2,
     height: Math.floor((h * zoom) / 2) * 2,
   };
+}
+
+/** The size that a JPEG (base64) says of itself in its first segments. */
+export function jpegSize(data: string): { width: number; height: number } | undefined {
+  const bytes = Buffer.from(data.slice(0, 8_192), "base64");
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return undefined;
+  for (let at = 2; at + 9 <= bytes.length && bytes[at] === 0xff;) {
+    const kind = bytes[at + 1]!;
+    // Baseline or progressive.
+    if (kind >= 0xc0 && kind <= 0xc2)
+      return { width: bytes.readUInt16BE(at + 7), height: bytes.readUInt16BE(at + 5) };
+    at += 2 + bytes.readUInt16BE(at + 2);
+  }
+  return undefined;
 }
 
 function frameDimension(preferred: number | undefined, fallback: number): number {

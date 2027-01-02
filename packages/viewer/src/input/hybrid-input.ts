@@ -97,7 +97,10 @@ export const MUTATION_CHECK_MS = 300;
 /** A line break waits so long for the layout that the page is known to give its field with it. */
 export const LAYOUT_MS = 400;
 const FRAME_MS = 16;
-/** A page that says at an Enter that it has the text still, and sends it, has cleared its field by then. */
+/**
+ * A page that says at an Enter that it has the text still, and sends it, has cleared its field so long
+ * after that answer. The Enter itself may have been long on its way.
+ */
 export const KEPT_MS = 800;
 /** A field that is in another place this long after a line break is there for that. */
 const LAYOUT_CHANGE_MS = 2_000;
@@ -360,8 +363,9 @@ interface EnterMark {
   late?: Guess | undefined;
   /** Enter is known to break the line here, or had nothing to send: any edit goes at once. */
   loose: boolean;
-  /** When that was. */
+  /** When that was, and since when nothing sent before it, for it or after it is unanswered. */
   at: number;
+  answeredAt?: number | undefined;
   /** The field here at the last edit: other than the model where an edit of the sent text waits. */
   local: string;
   /** What was typed since lies there, so long; in the model it begins at `shown.from`. */
@@ -517,9 +521,11 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       const { anchor, head } = session.field.read();
       if (isEdit || Math.min(anchor, head) < m.local.length) keepsText(m);
     } else if (m?.isNew && !m.isKept && m.shown.did === "kept" && !session.composing) {
-      // A line broken, as a sent text in sight for a round trip more is less than one lost.
-      const broke = m.guesses.find(({ did }) => did === "broke");
-      if (broke) m.late = broke;
+      // A line broken, as a sent text in sight for a round trip more is less than one lost. But where the page
+      // has cleared the field, that is known, though its answer to the Enter comes behind it.
+      const goes = session.field.text() === "" ? "sent" : "broke";
+      const guess = m.guesses.find(({ did }) => did === goes);
+      if (guess) m.late = guess;
     }
     return showLate(session);
   };
@@ -570,8 +576,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
   /** The mark, if it is about this field. */
   const markOf = (session: Session): EnterMark | null =>
     mark !== null && mark.session === session ? mark : null;
-  /** The page has had the time to clear its field since, and shows the text still. */
-  const isKeptLong = (m: EnterMark) => m.shown.did === "kept" && now() - m.at >= KEPT_MS;
+  /** How long the page may take still to clear its field, if it sent the text. */
+  const mayClearIn = (m: EnterMark) => KEPT_MS - (now() - (m.answeredAt ?? now()));
+  /** It has had the time for that, and shows the text still. */
+  const isKeptLong = (m: EnterMark) => m.shown.did === "kept" && mayClearIn(m) <= 0;
   /** The same, where the text that may be sent is kept apart from what is typed. */
   const apartIn = (session: Session): EnterMark | null => {
     const m = markOf(session);
@@ -909,11 +917,10 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (before !== null) from = planned.from;
       target = planned.target;
       // An editor's copy tells whether the page has the text still, once it had the time to clear it.
-      const since = now() - marked.at;
       if (target !== next)
         scheduleRelease(
           session.field.kind === "editable"
-            ? Math.max(SELECTION_SETTLE_MS, KEPT_MS - since)
+            ? Math.max(SELECTION_SETTLE_MS, mayClearIn(marked))
             : RELEASE_MS,
         );
       // Nothing for the page: its own changes (clearing what was sent) are not held back.
@@ -1040,6 +1047,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         scheduleRelease(ms);
         return;
       }
+      mark.answeredAt ??= now();
+      if (session.field.kind === "editable" && mayClearIn(mark) > 0)
+        return scheduleRelease(mayClearIn(mark));
       // In sight again by then, it may be cleared yet, and what was typed since stays apart from it.
       if (ms < RELEASE_MS && !isEmptied(session) && !isWaiting(mark)) return scheduleRelease();
       if (session.field.kind === "editable") {
@@ -1296,7 +1306,7 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
         page.slice(0, from).trim() === ""
           ? null
           : {
-              ...{ session, by: own.by, iseq: own.iseq, at: own.at },
+              ...{ session, by: own.by, iseq: own.iseq, at: own.at, answeredAt: own.answeredAt },
               guesses: [shown, sent],
               shown,
               ...rest,
@@ -2554,6 +2564,9 @@ export function createHybridInput(options: HybridInputOptions): HybridInput {
       if (ack.final && !ack.fenced) dispatchUntil = now() + DISPATCH_WAIT_MS;
       if (ack.mode === "page") lastAck = ack;
       const tab = options.tab();
+      // The press and its release are at most the two after that number: an answer to a later one is of them, too.
+      if (mark !== null && tab !== null)
+        if (options.outstanding(tab) === 0 || ack.iseq >= mark.iseq + 2) mark.answeredAt ??= now();
       if (ack.mode === "page") {
         settleEnter(ack);
         settleNext(ack);
